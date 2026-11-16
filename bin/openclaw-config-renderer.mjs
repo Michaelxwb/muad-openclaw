@@ -307,10 +307,16 @@ function renderProviders(output, runtime, thinkingByProvider) {
   const providers = {};
   for (const provider of runtime.providers) {
     const model = { id: provider.model, name: provider.model };
-    if (thinkingByProvider[provider.id] !== "off") {
+    const supportsDisabledReasoning = supportsOpenAIDisabledReasoning(provider);
+    if (thinkingByProvider[provider.id] !== "off" || supportsDisabledReasoning) {
       // OpenClaw: 模型行 reasoning:true → catalog 标记为推理模型，否则 thinking
       // 档位被钳制为 off-only（thinking 配置永不生效）。
       model.reasoning = true;
+    }
+    if (supportsDisabledReasoning) {
+      // SDK 序列化器使用该映射；网关原生 transport 的 off 由 runtime guard
+      // provider wrapper 同步落实，避免缺省 effort 回退到 high。
+      model.thinkingLevelMap = { off: "none" };
     }
     if (provider.supportsTools === false) {
       // OpenClaw: compat.supportsTools:false → 该模型不发 tools/tool_choice，
@@ -333,6 +339,15 @@ function renderProviders(output, runtime, thinkingByProvider) {
     });
   }
   output.models = { ...(isRecord(output.models) ? output.models : {}), providers };
+}
+
+function supportsOpenAIDisabledReasoning(provider) {
+  if (new URL(provider.baseUrl).origin !== "https://api.openai.com") return false;
+  const model = textValue(provider.model).toLowerCase();
+  // 通用 GPT-5.1+/GPT-6 支持 none；Pro、Codex、Chat 别名有独立的档位契约。
+  // 按真实 endpoint 和模型能力收窄，兼容服务即使标成 openai 也不注入 none。
+  return /^gpt-(?:5\.[1-9]\d*|6(?:\.\d+)?)(?:-|$)/u.test(model) &&
+    !/-(?:pro|codex|chat)(?:-|$)/u.test(model);
 }
 
 function renderSkills(output, runtime) {
@@ -391,6 +406,9 @@ function renderPlugins(output, runtime) {
         },
         config: {
           generation: runtime.generation,
+          // Provider registrations are created at plugin load. Changing this
+          // list asks the native watcher to reload them after model switches.
+          openaiThinkingProviderIds: runtime.providers.filter(supportsOpenAIDisabledReasoning).map((provider) => provider.id).sort(),
           mainAgentId: runtime.guard.mainAgentId,
           quarantineProfile: runtime.guard.quarantineProfile,
           agentProfiles: runtime.guard.agentProfiles,

@@ -33,6 +33,12 @@
     ],
     "properties": {
       "generation": { "type": "integer", "minimum": 1 },
+      "openaiThinkingProviderIds": {
+        "description": "Internal reload metadata for configured OpenAI thinking compatibility registrations.",
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 },
+        "uniqueItems": true
+      },
       "businessHosts": {
         "type": "array",
         "items": { "type": "string" }

@@ -142,11 +142,22 @@ test("manifest declares all trusted policies and package entry", () => {
   assert.deepEqual(pkg.openclaw.extensions, ["./src/index.mjs"]);
 });
 
-function registerPlugin(t, config) {
-  const registration = { policies: [], hooks: [], methods: [] };
+test("plugin registers the configured official GPT provider compatibility", (t) => {
+  const config = openClawConfig();
+  config.models.providers["user-alice-openai"] = {
+    api: "openai-completions", baseUrl: "https://api.openai.com/v1",
+    models: [{ id: "gpt-6-luna", thinkingLevelMap: { off: "none" } }],
+  };
+  const registration = registerPlugin(t, validConfig(), config);
+  assert.deepEqual(registration.providers.map((provider) => provider.id), ["user-alice-openai"]);
+  assert.equal(typeof registration.providers[0].wrapStreamFn, "function");
+});
+
+function registerPlugin(t, config, modelConfig = openClawConfig()) {
+  const registration = { policies: [], hooks: [], methods: [], providers: [] };
   plugin.register({
     pluginConfig: config,
-    config: openClawConfig(),
+    config: modelConfig,
     logger: { warn: () => {} },
     runtime: { agent: {
       resolveAgentWorkspaceDir: (_config, agentId) => `/state/workspace-${agentId}`,
@@ -160,6 +171,7 @@ function registerPlugin(t, config) {
       registration.methods.push({ method, handler, options });
     },
     registerReload: (policy) => { registration.reloadPolicy = policy; },
+    registerProvider: (provider) => { registration.providers.push(provider); },
   });
   t.after(() => {
     globalThis[Symbol.for("muad.browser.lease")]?.close?.();

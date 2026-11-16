@@ -35,6 +35,7 @@ import {
 import { LongTaskStateClient, LongTaskStateClientError } from "./long-task-state-client.mjs";
 import { createMainBindingReply } from "./main-binding-reply.mjs";
 import { createModelConfigDispatch } from "./model-config-reply.mjs";
+import { registerOpenAIThinkingCompat } from "./openai-thinking-compat.mjs";
 import { createRouteVerifier } from "./route-verifier.mjs";
 import { createSkillAuditHooks } from "./skill-audit-hooks.mjs";
 import { SkillAuditClient, SkillAuditClientError } from "./skill-audit-client.mjs";
@@ -58,6 +59,7 @@ const plugin = {
   description: "Enforces Muad multi-user runtime bindings and trusted execution boundaries.",
   register(api) {
     const config = parseGuardConfig(api.pluginConfig);
+    registerOpenAIThinkingCompat(api);
     const leaseManager = installBrowserLease(config.maxBrowserConcurrency);
     const skillLeaseManager = installSkillLease(config.maxSkillConcurrency);
     const skillProgressManager = installSkillProgressManager(
