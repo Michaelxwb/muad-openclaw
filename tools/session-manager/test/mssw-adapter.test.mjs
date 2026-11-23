@@ -10,10 +10,20 @@ import {
   PlatformAdapterError,
 } from "../dist/index.js";
 
-test("stripGatewayPrefix removes the /gateway/<service>/ segment for signing path", () => {
+test("stripGatewayPrefix removes gateway or mssw ingress service prefixes for signing path", () => {
   assert.equal(stripGatewayPrefix("/gateway/mss-auth-acl-service/v1/certification/login_agent"), "/v1/certification/login_agent");
   assert.equal(stripGatewayPrefix("/v1/certification/login_agent"), "/v1/certification/login_agent");
   assert.equal(stripGatewayPrefix("/gateway/mss-auth-acl-service/"), "/");
+  // SIT 直连入口：ingress 剥掉 /mss-auth-acl-service 后服务端只看到 /v1/...。
+  assert.equal(
+    stripGatewayPrefix("/mss-auth-acl-service/v1/certification/login_agent", "MSSW-ADAPTER"),
+    "/v1/certification/login_agent",
+  );
+  // 仅 mssw 走该直连入口；mssp 仍按原路径签名。
+  assert.equal(
+    stripGatewayPrefix("/mss-auth-acl-service/v1/certification/login_agent", "MSSP-ADAPTER"),
+    "/mss-auth-acl-service/v1/certification/login_agent",
+  );
 });
 
 test("mssw adapter builds SigV4-style Authorization header with HMAC-SHA256 signature", async () => {
@@ -79,6 +89,44 @@ test("mssw adapter builds SigV4-style Authorization header with HMAC-SHA256 sign
   assert.equal(state.storageState.cookies.length, 1);
   assert.equal(state.storageState.origins.length, 0);
   assert.equal(JSON.stringify(state).includes("secret-sk-value"), false);
+});
+
+test("mssw adapter signs the ingress-stripped path when sessionEndpoint has no /gateway/ prefix", async () => {
+  const requests = [];
+  const adapter = new MSSWSessionAdapter(async (url, options) => {
+    requests.push({ url: String(url), authorization: options.headers.Authorization });
+    return new Response("", {
+      status: 200,
+      headers: { "set-cookie": "soc-token=jwt-value; Path=/; HttpOnly" },
+    });
+  }, () => 1786361604);
+
+  const credential = {
+    humanUserId: "user-a", podId: "pod-a", agentId: "alice", skillName: "mssw-query",
+    platform: "mssw", credentialFingerprint: "sha256:credential",
+    credentials: {
+      baseUrl: "https://sitmssw.soar.sangfor.com",
+      sessionEndpoint: "/mss-auth-acl-service/v1/certification/login_agent",
+      ak: "agent_ak_test", sk: "secret-sk-value",
+    },
+  };
+
+  await adapter.refresh({ credential, signal: new AbortController().signal });
+
+  // HTTP 请求保留完整入口前缀，签名只用服务端实际看到的 /v1/... 路径。
+  assert.equal(requests[0].url, "https://sitmssw.soar.sangfor.com/mss-auth-acl-service/v1/certification/login_agent");
+  const expectedCanonical = makeCanonicalRequest(
+    "POST",
+    "/v1/certification/login_agent",
+    "",
+    { "content-type": "application/json", "sign-date": "1786361604" },
+    "",
+  );
+  const expectedSignature = computeSignature(
+    makeSignStr("HMAC-SHA256", "1786361604", expectedCanonical),
+    "secret-sk-value",
+  );
+  assert.equal(requests[0].authorization.includes(`Signature=${expectedSignature},`), true);
 });
 
 test("mssw adapter fetches CSRF token before login when csrfEnabled is true", async () => {

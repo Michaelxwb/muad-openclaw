@@ -23,6 +23,10 @@ const GET_TOKEN_PATH = "/v1/certification/get_token";
 const CSRF_COOKIE_NAME = "csrf_token";
 const CSRF_HEADER = "x-csrftoken";
 const GATEWAY_PREFIX = "/gateway/";
+// SIT/UAT 的直连入口不带 /gateway/，由 ingress 按服务名路由并剥掉该前缀后转发；
+// 服务端用剥掉后的 r.URL.Path 验签。仅 mssw 走这条入口。
+const MSSW_SERVICE_PREFIX = "/mss-auth-acl-service";
+const MSSW_BRANCH_TAG = "MSSW-ADAPTER";
 const DEFAULT_SESSION_TTL_SECONDS = 15 * 60;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
@@ -82,7 +86,7 @@ export class MSSWSessionAdapter implements PlatformAdapter {
     fetchLike: FetchLike = createInsecureFetch(),
     now: () => number = () => Math.floor(Date.now() / 1000),
     platform = "mssw",
-    branchTag = "MSSW-ADAPTER",
+    branchTag = MSSW_BRANCH_TAG,
     log: (message: string) => void = () => {},
   ) {
     this.#fetch = fetchLike;
@@ -123,7 +127,7 @@ export class MSSWSessionAdapter implements PlatformAdapter {
     try {
       const url = new URL(credential.sessionEndpoint, withTrailingSlash(credential.baseUrl));
       const body = "";
-      const signPath = stripGatewayPrefix(url.pathname);
+      const signPath = stripGatewayPrefix(url.pathname, this.#branchTag);
       const csrfToken = credential.csrfEnabled ? await this.#fetchCSRFToken(credential, input.signal) : "";
       this.#log(`[session-manager] platform=${this.platform} login request path=${signPath} csrf=${credential.csrfEnabled ? "on" : "off"}`);
       const response = await this.#fetch(url, {
@@ -232,11 +236,16 @@ export function computeSignature(signStr: string, sk: string): string {
   return createHmac("sha256", sk).update(signStr).digest("hex").toUpperCase();
 }
 
-export function stripGatewayPrefix(path: string): string {
-  if (!path.startsWith(GATEWAY_PREFIX)) return path;
-  const rest = path.slice(GATEWAY_PREFIX.length);
-  const slash = rest.indexOf("/");
-  return slash >= 0 ? rest.slice(slash) : "/";
+export function stripGatewayPrefix(path: string, branchTag = ""): string {
+  if (path.startsWith(GATEWAY_PREFIX)) {
+    const rest = path.slice(GATEWAY_PREFIX.length);
+    const slash = rest.indexOf("/");
+    return slash >= 0 ? rest.slice(slash) : "/";
+  }
+  if (branchTag === MSSW_BRANCH_TAG && path.startsWith(`${MSSW_SERVICE_PREFIX}/`)) {
+    return path.slice(MSSW_SERVICE_PREFIX.length);
+  }
+  return path;
 }
 
 function canonicalQuery(query: string): string {

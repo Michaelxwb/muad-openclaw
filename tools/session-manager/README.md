@@ -106,11 +106,15 @@ session-manager 的登录逻辑以 `PlatformAdapter` 形式接入，按平台名
 }
 ```
 
+SIT 直连入口没有 `/gateway/` 前缀时，`sessionEndpoint` 填
+`/mss-auth-acl-service/v1/certification/login_agent`；签名路径同样会剥掉
+`/mss-auth-acl-service`，以对齐 ingress 转发后服务端的 `r.URL.Path`。
+
 签名细节：
 
-- 规范请求 = `POST` + 网关剥离后的路径 + 排序后的 query + 签名头（`content-type`、`sign-date`）+ SHA256 body hash。
+- 规范请求 = `POST` + 网关/ingress 服务前缀剥离后的路径 + 排序后的 query + 签名头（`content-type`、`sign-date`）+ SHA256 body hash。
 - 用 SK 做 HMAC-SHA256 签名，发送 `Authorization: algorithm=HMAC-SHA256,Access=...,SignedHeaders=content-type;sign-date,Signature=...,sign-date=<unix-seconds>` 头。
-- 实际 HTTP 请求使用完整 URL（保留 `/gateway/<service>/` 前缀），但签名路径会剥离网关前缀以匹配服务端 `r.URL.Path`。
+- 实际 HTTP 请求使用完整 URL（保留 `/gateway/<service>/` 或 `/mss-auth-acl-service/` 前缀），但签名路径会剥离这些入口前缀以匹配服务端 `r.URL.Path`。
 - `sign-date` 是 **Unix 秒**，对齐 Go 参考实现 `time.Now().Unix()`。
 - `csrfEnabled=true` 时，先 GET `/v1/certification/get_token` 拿 `csrf_token` cookie，再以 `x-csrftoken` 头附在登录请求上。
 - 登录响应通过 `Set-Cookie` 设置 `soc-token`（JWT）和 `login-source=agent`。
