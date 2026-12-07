@@ -9,7 +9,10 @@ xlrd>=2.0.1
 lxml>=4.9.0
 python-docx>=1.1.0
 Pillow>=10.0.0
-playwright>=1.40.0
+# 锁死版本：1.65 起 playwright 自带 driver node 动态依赖 libatomic.so.1（镜像未装），
+# 且期望的 chromium revision 会随版本漂移，与基础镜像 playwright-core 装的浏览器错位。
+# 1.64.1 的 driver node 不依赖 libatomic，chromium revision 为 1248。
+playwright==1.64.1
 clickhouse-driver>=0.2.11
 
 # LLM / HTTP / 配置类依赖
