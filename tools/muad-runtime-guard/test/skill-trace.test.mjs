@@ -280,6 +280,42 @@ test("SkillTrace session fallback fails closed when a session has two executions
   assert.ok(logs.some((line) => line.includes("action=resolve outcome=mapping_conflict")));
 });
 
+test("SkillTrace resolves an ambiguous session exec by the Skill named in its command", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "skill-trace-"));
+  const grantRoot = path.join(root, "skills");
+  for (const name of ["xdr-query", "other-skill"]) {
+    mkdirSync(path.join(grantRoot, name), { recursive: true });
+    writeFileSync(path.join(grantRoot, name, "SKILL.md"), "");
+  }
+  const config = {
+    skillRequestLimit: 50,
+    skillAuditGrants: ["xdr-query", "other-skill"].map((name) => ({
+      agentId: "alice", name, rootPath: grantRoot, source: "public", dir: true,
+    })),
+  };
+  const executions = createSkillTraceExecutions();
+  const client = { report: async () => ({ ok: true }) };
+  const audit = createSkillAuditHooks({ config, client, executions });
+  const trace = createSkillTraceHooks({
+    executions, client, getConfig: () => config, spoolRoot: root,
+    matchExec: (event, ctx) => audit.matchExec(event, ctx), log: () => {},
+  });
+  register(executions, { executionId: EXECUTION_ID, skillName: "xdr-query", runId: "run-1" });
+  register(executions, {
+    executionId: "99999999-2222-4333-8444-555555555555",
+    skillName: "other-skill",
+    runId: "run-2",
+  });
+
+  const env = await trace.resolveExecEnv({
+    toolName: "exec", sessionKey: SESSION_KEY,
+    params: { command: `python3 ${grantRoot}/xdr-query/scripts/run.py` },
+  }, context());
+
+  assert.equal(env.MUAD_EXECUTION_ID, EXECUTION_ID);
+  assert.equal(env.MUAD_SKILL_NAME, "xdr-query");
+});
+
 test("SkillTrace uses the taskId as executionId for long task sessions", async () => {
   const { hooks, executions } = setup();
   const taskId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";

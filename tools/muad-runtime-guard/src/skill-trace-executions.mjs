@@ -65,18 +65,45 @@ export function createSkillTraceExecutions({ now = Date.now, ttlMs = DEFAULT_TTL
   function resolveEntry(input = {}) {
     prune();
     const key = keyFor(input);
-    if (key) {
-      const ids = byKey.get(key);
-      if (!ids || ids.size === 0) return { entry: null, reason: "mapping_missing" };
-      if (ids.size > 1) return { entry: null, reason: "mapping_conflict" };
-      return entryFor(ids.values().next().value, "mapping_missing");
-    }
+    if (key) return entryFromKey(key);
     const sessionKey = canonicalSessionKey(input.sessionKey);
     if (!sessionKey) return { entry: null, reason: "identity_incomplete" };
-    const ids = bySession.get(sessionIndexKey(sessionKey, textValue(input.agentId)));
+    return entryFromIndex(bySession.get(sessionIndexKey(sessionKey, textValue(input.agentId))));
+  }
+
+  function entryFromKey(key) {
+    const ids = byKey.get(key);
+    return ids?.size > 1 ? conflict(ids) : entryFromIndex(ids);
+  }
+
+  function entryFromIndex(ids) {
     if (!ids || ids.size === 0) return { entry: null, reason: "mapping_missing" };
-    if (ids.size > 1) return { entry: null, reason: "mapping_conflict" };
+    if (ids.size > 1) return conflict(ids);
     return entryFor(ids.values().next().value, "mapping_missing");
+  }
+
+  function conflict(ids) {
+    const candidates = [...ids].map((id) => byExecution.get(id)?.skillName).filter(Boolean);
+    return { entry: null, reason: "mapping_conflict", candidates };
+  }
+
+  // A direct exec names its Skill; when the session/run fallback is ambiguous,
+  // the candidate for that Skill is the only correct attribution.
+  function resolveBySkill(input = {}) {
+    prune();
+    const skillName = textValue(input.skillName);
+    if (!skillName) return null;
+    const key = keyFor(input);
+    const ids = key
+      ? byKey.get(key)
+      : bySession.get(sessionIndexKey(canonicalSessionKey(input.sessionKey), textValue(input.agentId)));
+    if (!ids) return null;
+    const matches = [...ids]
+      .map((id) => byExecution.get(id))
+      .filter((entry) => entry?.skillName === skillName);
+    if (matches.length !== 1) return null;
+    matches[0].expiresAt = now() + ttlMs;
+    return matches[0];
   }
 
   function entryFor(executionId, missingReason) {
@@ -210,6 +237,7 @@ export function createSkillTraceExecutions({ now = Date.now, ttlMs = DEFAULT_TTL
     register,
     resolve,
     resolveEntry,
+    resolveBySkill,
     updateRoute,
     reserveSeq,
     mergeMetrics,

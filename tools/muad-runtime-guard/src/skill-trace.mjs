@@ -50,11 +50,13 @@ export function createSkillTraceHooks({
   function resolveExecEnv(event, ctx) {
     if (closed || !["exec", "bash"].includes(text(event?.toolName))) return undefined;
     let resolved = resolveEntry(event, ctx);
-    if (!resolved.entry && resolved.reason === "mapping_missing" && typeof matchExec === "function") {
+    if (!resolved.entry && ["mapping_missing", "mapping_conflict"].includes(resolved.reason) &&
+        typeof matchExec === "function") {
       // prepareBeforeToolCallParams runs before before_tool_call; register the
       // direct Skill exec here so this first exec still gets its MUAD_* env.
+      let attribution = null;
       try {
-        const attribution = matchExec(event, ctx);
+        attribution = matchExec(event, ctx);
         // The audit report registers by runId only when it has one; register
         // the same execution by session so this runId-less exec can resolve.
         if (attribution?.executionId && executions && typeof executions.register === "function") {
@@ -69,9 +71,17 @@ export function createSkillTraceHooks({
         diag("action=register outcome=guard_failed");
       }
       resolved = resolveEntry(event, ctx);
+      if (!resolved.entry && attribution?.skillName && typeof executions?.resolveBySkill === "function") {
+        const entry = executions.resolveBySkill({
+          ...(executionIdentity(event, ctx) ?? {}),
+          skillName: attribution.skillName,
+        });
+        if (entry) resolved = { entry, reason: "" };
+      }
     }
     if (!resolved.entry) {
-      diag(`action=resolve outcome=${resolved.reason} agent=${text(ctx?.agentId) || "unknown"}`);
+      const candidates = resolved.candidates?.length ? ` skills=${resolved.candidates.join(",")}` : "";
+      diag(`action=resolve outcome=${resolved.reason}${candidates} agent=${text(ctx?.agentId) || "unknown"}`);
       return undefined;
     }
     const entry = resolved.entry;

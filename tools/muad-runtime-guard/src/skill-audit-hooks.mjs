@@ -166,7 +166,10 @@ function existingExecutionId(state, agentId, sessionKey, runId, skillName) {
   // resolve_exec_env may have reported before the run existed; reuse that
   // pending execution when the later audit report learns the runId.
   const pending = pendingExecution(state, agentId, sessionKey);
-  return pending?.skillName === skillName ? pending.executionId : "";
+  if (pending?.skillName === skillName) return pending.executionId;
+  // An ambiguous session still resolves when exactly one candidate is the
+  // Skill this command names.
+  return state.executions?.resolveBySkill?.({ agentId, sessionKey, runId, skillName })?.executionId ?? "";
 }
 
 function pendingExecution(state, agentId, sessionKey) {
