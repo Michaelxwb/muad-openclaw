@@ -53,6 +53,8 @@ type skillTraceMetricsRequest struct {
 	ErrorCount      int                   `json:"errorCount"`
 	DistinctHosts   int                   `json:"distinctHosts"`
 	MaxBurstPer10s  int                   `json:"maxBurstPer10s"`
+	ThrottleWaits   int                   `json:"throttleWaits"`
+	ThrottleMs      int                   `json:"throttleMs"`
 	TopInterfaces   []skillTraceInterface `json:"topInterfaces"`
 	DetailTruncated bool                  `json:"detailTruncated"`
 	Aborted         bool                  `json:"aborted"`
@@ -90,6 +92,8 @@ type skillExecutionMetricsView struct {
 	ErrorCount      int                   `json:"errorCount"`
 	DistinctHosts   int                   `json:"distinctHosts"`
 	MaxBurstPer10s  int                   `json:"maxBurstPer10s"`
+	ThrottleWaits   int                   `json:"throttleWaits"`
+	ThrottleMs      int                   `json:"throttleMs"`
 	TopInterfaces   []skillTraceInterface `json:"topInterfaces"`
 	DetailTruncated bool                  `json:"detailTruncated"`
 	Aborted         bool                  `json:"aborted"`
@@ -209,6 +213,8 @@ func skillTracePayload(
 		ErrorCount:        request.Metrics.ErrorCount,
 		DistinctHosts:     request.Metrics.DistinctHosts,
 		MaxBurstPer10s:    request.Metrics.MaxBurstPer10s,
+		ThrottleWaits:     request.Metrics.ThrottleWaits,
+		ThrottleMs:        request.Metrics.ThrottleMs,
 		TopInterfacesJSON: string(encodedInterfaces),
 		DetailTruncated:   request.Metrics.DetailTruncated,
 		Aborted:           request.Metrics.Aborted,
@@ -380,6 +386,7 @@ func skillExecutionMetricsViewFromRepo(metrics repo.SkillExecutionMetrics) skill
 	return skillExecutionMetricsView{
 		RequestCount: metrics.RequestCount, ErrorCount: metrics.ErrorCount,
 		DistinctHosts: metrics.DistinctHosts, MaxBurstPer10s: metrics.MaxBurstPer10s,
+		ThrottleWaits: metrics.ThrottleWaits, ThrottleMs: metrics.ThrottleMs,
 		TopInterfaces:   skillTraceTopInterfacesFromJSON(metrics.ExecutionID, metrics.TopInterfacesJSON),
 		DetailTruncated: metrics.DetailTruncated, Aborted: metrics.Aborted,
 		AbortReason: metrics.AbortReason, AbortInterface: metrics.AbortInterface,

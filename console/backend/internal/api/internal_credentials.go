@@ -33,13 +33,14 @@ type resolvedPlatformCredential struct {
 	Platform              string         `json:"platform"`
 	CredentialFingerprint string         `json:"credentialFingerprint"`
 	Credentials           map[string]any `json:"credentials"`
+	AuthPath              string         `json:"authPath,omitempty"`
 }
 
 type credentialResolveResponse struct {
-	HumanUserID string                      `json:"humanUserId"`
-	PodID       string                      `json:"podId"`
-	AgentID     string                      `json:"agentId"`
-	SkillName   string                      `json:"skillName"`
+	HumanUserID string                       `json:"humanUserId"`
+	PodID       string                       `json:"podId"`
+	AgentID     string                       `json:"agentId"`
+	SkillName   string                       `json:"skillName"`
 	Platforms   []resolvedPlatformCredential `json:"platforms"`
 }
 
@@ -141,6 +142,7 @@ func (s *Server) resolveAllPlatformCredentials(
 			Platform:              status.Platform,
 			CredentialFingerprint: credential.CredentialFingerprint,
 			Credentials:           credentials,
+			AuthPath:              credential.AuthPath,
 		})
 	}
 	return platforms, nil

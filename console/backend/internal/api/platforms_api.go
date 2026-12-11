@@ -17,12 +17,14 @@ type createPlatformRequest struct {
 	Platform    string `json:"platform"`
 	DisplayName string `json:"displayName"`
 	BaseURL     string `json:"baseUrl"`
+	AuthPath    string `json:"authPath"`
 	Enabled     *bool  `json:"enabled"`
 }
 
 type patchPlatformRequest struct {
 	DisplayName *string `json:"displayName"`
 	BaseURL     *string `json:"baseUrl"`
+	AuthPath    *string `json:"authPath"`
 	Enabled     *bool   `json:"enabled"`
 }
 
@@ -30,6 +32,7 @@ type platformView struct {
 	Platform    string    `json:"platform"`
 	DisplayName string    `json:"displayName"`
 	BaseURL     string    `json:"baseUrl"`
+	AuthPath    string    `json:"authPath"`
 	Enabled     bool      `json:"enabled"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
@@ -63,6 +66,7 @@ func (s *Server) handleCreatePlatform(w http.ResponseWriter, r *http.Request) {
 	}
 	request.Platform, request.DisplayName = strings.TrimSpace(request.Platform), strings.TrimSpace(request.DisplayName)
 	request.BaseURL = strings.TrimSpace(request.BaseURL)
+	request.AuthPath = strings.TrimSpace(request.AuthPath)
 	if err := validateCreatePlatformRequest(request); err != nil {
 		writeInputValidationError(w, r, errcode.InvalidPlatformConfig, err)
 		return
@@ -73,7 +77,7 @@ func (s *Server) handleCreatePlatform(w http.ResponseWriter, r *http.Request) {
 	}
 	podIDs, err := s.store.CreatePlatformConfigAndMarkPods(repo.PlatformConfig{
 		Platform: request.Platform, DisplayName: request.DisplayName,
-		BaseURL: request.BaseURL, Enabled: enabled,
+		BaseURL: request.BaseURL, AuthPath: request.AuthPath, Enabled: enabled,
 	})
 	if err != nil {
 		writeRepoError(w, r, err)
@@ -107,7 +111,7 @@ func (s *Server) handlePatchPlatform(w http.ResponseWriter, r *http.Request) {
 	}
 	if changed {
 		podIDs, err := s.store.UpdatePlatformConfigAndMarkPods(
-			next.Platform, next.DisplayName, next.BaseURL, next.Enabled,
+			next.Platform, next.DisplayName, next.BaseURL, next.AuthPath, next.Enabled,
 		)
 		if err != nil {
 			writeRepoError(w, r, err)
@@ -157,6 +161,9 @@ func (s *Server) applyPlatformPatch(
 	if request.BaseURL != nil {
 		next.BaseURL = strings.TrimSpace(*request.BaseURL)
 	}
+	if request.AuthPath != nil {
+		next.AuthPath = strings.TrimSpace(*request.AuthPath)
+	}
 	if request.Enabled != nil {
 		next.Enabled = *request.Enabled
 	}
@@ -166,8 +173,11 @@ func (s *Server) applyPlatformPatch(
 	if err := validatePlatformBaseURL(next.BaseURL); err != nil {
 		return repo.PlatformConfig{}, false, err
 	}
-	changed := next.DisplayName != current.DisplayName ||
-		next.BaseURL != current.BaseURL || next.Enabled != current.Enabled
+	if err := validatePlatformAuthPath(next.AuthPath); err != nil {
+		return repo.PlatformConfig{}, false, err
+	}
+	changed := next.DisplayName != current.DisplayName || next.BaseURL != current.BaseURL ||
+		next.AuthPath != current.AuthPath || next.Enabled != current.Enabled
 	return next, changed, nil
 }
 
@@ -182,8 +192,32 @@ func validateCreatePlatformRequest(request createPlatformRequest) error {
 	if err := validatePlatformDisplayName(request.DisplayName); err != nil {
 		return err
 	}
-	return validatePlatformBaseURL(request.BaseURL)
+	if err := validatePlatformBaseURL(request.BaseURL); err != nil {
+		return err
+	}
+	return validatePlatformAuthPath(request.AuthPath)
 }
+
+// validatePlatformAuthPath accepts an empty value (keep using the per-user
+// sessionEndpoint) or one ingress-relative login path the adapter signs against.
+func validatePlatformAuthPath(raw string) error {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return nil
+	}
+	if len(value) > maxPlatformAuthPathLength || !strings.HasPrefix(value, "/") ||
+		strings.HasPrefix(value, "//") || strings.ContainsAny(value, " \t\r\n\\") ||
+		strings.Contains(value, "://") {
+		return newInputValidationError(
+			errcode.InvalidPlatformConfig,
+			"authPath 必须是以 / 开头的路径，不含协议、主机、反斜杠或空白字符",
+			"authPath must be a path starting with / without scheme, host, backslash, or whitespace",
+		)
+	}
+	return nil
+}
+
+const maxPlatformAuthPathLength = 512
 
 func validatePlatformBaseURL(raw string) error {
 	value := strings.TrimSpace(raw)
@@ -215,7 +249,7 @@ func validatePlatformDisplayName(displayName string) error {
 func makePlatformView(config repo.PlatformConfig) platformView {
 	return platformView{
 		Platform: config.Platform, DisplayName: config.DisplayName,
-		BaseURL: config.BaseURL, Enabled: config.Enabled,
+		BaseURL: config.BaseURL, AuthPath: config.AuthPath, Enabled: config.Enabled,
 		UpdatedAt: config.UpdatedAt,
 	}
 }

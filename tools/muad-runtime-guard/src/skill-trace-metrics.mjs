@@ -10,6 +10,8 @@ export function createTraceMetricsAccumulator() {
   let requestCount = 0;
   let errorCount = 0;
   let maxBurstPer10s = 0;
+  let throttleWaits = 0;
+  let throttleMs = 0;
   let detailTruncated = false;
   let aborted = false;
   let abortReason = "";
@@ -35,6 +37,10 @@ export function createTraceMetricsAccumulator() {
       errorCount += nonNegative(snapshot.errorCount);
     }
     maxBurstPer10s = Math.max(maxBurstPer10s, nonNegative(snapshot.maxBurstPer10s));
+    // The SDK reports cumulative throttle totals from the execution state file,
+    // so the same totals arrive with every batch: keep the max, never sum.
+    throttleWaits = Math.max(throttleWaits, nonNegative(snapshot.throttleWaits));
+    throttleMs = Math.max(throttleMs, nonNegative(snapshot.throttleMs));
     detailTruncated = detailTruncated || snapshot.detailTruncated === true;
 
     const incomingHosts = snapshot.hosts && typeof snapshot.hosts === "object" ? snapshot.hosts : {};
@@ -85,6 +91,8 @@ export function createTraceMetricsAccumulator() {
       errorCount,
       distinctHosts: hosts.size,
       maxBurstPer10s,
+      throttleWaits,
+      throttleMs,
       topInterfaces,
       detailTruncated,
       aborted,

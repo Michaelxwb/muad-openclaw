@@ -25,7 +25,7 @@ var (
 	platformPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 )
 
-const platformColumns = `platform, display_name, base_url, enabled, updated_at`
+const platformColumns = `platform, display_name, base_url, auth_path, enabled, updated_at`
 
 // PlatformCredentialSummary carries administrator-visible platform credential data.
 type PlatformCredentialSummary struct {
@@ -40,6 +40,7 @@ type ResolvedPlatformCredential struct {
 	Platform              string
 	CredentialsJSON       string
 	CredentialFingerprint string
+	AuthPath              string
 	UpdatedAt             time.Time
 }
 
@@ -49,9 +50,9 @@ func (s *Store) CreatePlatformConfig(config PlatformConfig) error {
 		return err
 	}
 	_, err := s.db.Exec(`INSERT INTO platform_configs
-		(platform, display_name, base_url, enabled, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		(platform, display_name, base_url, auth_path, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		config.Platform, strings.TrimSpace(config.DisplayName), strings.TrimSpace(config.BaseURL),
-		boolToInt(config.Enabled), formatTime(time.Now().UTC()))
+		strings.TrimSpace(config.AuthPath), boolToInt(config.Enabled), formatTime(time.Now().UTC()))
 	if isUniqueConstraint(err) {
 		return ErrPlatformExists
 	}
@@ -88,14 +89,14 @@ func (s *Store) ListPlatformConfigs() ([]PlatformConfig, error) {
 }
 
 // UpdatePlatformConfig updates mutable platform fields; the platform ID is immutable.
-func (s *Store) UpdatePlatformConfig(platform, displayName, baseURL string, enabled bool) error {
+func (s *Store) UpdatePlatformConfig(platform, displayName, baseURL, authPath string, enabled bool) error {
 	if !validPlatform(platform) || strings.TrimSpace(displayName) == "" {
 		return ErrInvalidPlatform
 	}
 	res, err := s.db.Exec(`UPDATE platform_configs SET display_name = ?,
-		base_url = ?, enabled = ?, updated_at = ? WHERE platform = ?`,
-		strings.TrimSpace(displayName), strings.TrimSpace(baseURL), boolToInt(enabled),
-		formatTime(time.Now().UTC()), platform)
+		base_url = ?, auth_path = ?, enabled = ?, updated_at = ? WHERE platform = ?`,
+		strings.TrimSpace(displayName), strings.TrimSpace(baseURL), strings.TrimSpace(authPath),
+		boolToInt(enabled), formatTime(time.Now().UTC()), platform)
 	return affectedOrNotFound(res, err, "update platform config")
 }
 
@@ -206,16 +207,18 @@ func (s *Store) ResolveUserPlatformCredential(
 	if !validPlatform(platform) {
 		return ResolvedPlatformCredential{}, ErrInvalidPlatform
 	}
-	if config, err := s.GetPlatformConfig(platform); err != nil {
+	config, err := s.GetPlatformConfig(platform)
+	if err != nil {
 		return ResolvedPlatformCredential{}, err
-	} else if !config.Enabled {
+	}
+	if !config.Enabled {
 		return ResolvedPlatformCredential{}, ErrPlatformDisabled
 	}
 	row := s.db.QueryRow(`SELECT credentials_json, credential_fingerprint, updated_at
 		FROM user_platform_credentials WHERE human_user_id = ? AND platform = ?`, humanUserID, platform)
 	var credential ResolvedPlatformCredential
 	var updatedAt string
-	err := row.Scan(&credential.CredentialsJSON, &credential.CredentialFingerprint, &updatedAt)
+	err = row.Scan(&credential.CredentialsJSON, &credential.CredentialFingerprint, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, userErr := s.GetHumanUser(humanUserID); userErr != nil {
 			return ResolvedPlatformCredential{}, userErr
@@ -230,6 +233,7 @@ func (s *Store) ResolveUserPlatformCredential(
 		return ResolvedPlatformCredential{}, err
 	}
 	credential.Platform = platform
+	credential.AuthPath = config.AuthPath
 	credential.UpdatedAt = parsed
 	return credential, nil
 }
@@ -333,7 +337,8 @@ func scanPlatformConfig(sc scanner) (PlatformConfig, error) {
 	var config PlatformConfig
 	var enabled int
 	var updatedAt string
-	err := sc.Scan(&config.Platform, &config.DisplayName, &config.BaseURL, &enabled, &updatedAt)
+	err := sc.Scan(&config.Platform, &config.DisplayName, &config.BaseURL,
+		&config.AuthPath, &enabled, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PlatformConfig{}, ErrNotFound
 	}

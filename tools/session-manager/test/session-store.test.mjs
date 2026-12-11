@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -197,6 +197,25 @@ test("requestProfile: adapters without a profile get the default no-csrf profile
     traceHeader: "Traceid",
     extraAllowed: true,
   });
+});
+
+test("session store keeps sessions of different platform authPaths apart", async (t) => {
+  const root = temporaryRoot(t);
+  const store = new SessionStore({ rootDir: root });
+  const base = scopedCredential("mssw", { baseUrl: "http://inner.example.com", ak: "a", sk: "s" });
+  await store.write({ ...base, authPath: "/entry-a/login" }, sessionState("cookie-a"));
+
+  assert.equal(await store.read({ ...base, authPath: "/entry-b/login" }), null);
+  assert.equal(await store.read(base), null);
+  const hit = await store.read({ ...base, authPath: "/entry-a/login" });
+  assert.equal(hit.state.cookies[0].value, "cookie-a");
+
+  // Bundles written before the authPath field existed still match an empty authPath.
+  const bundlePath = store.bundlePath("alice");
+  const bundle = JSON.parse(readFileSync(bundlePath, "utf8"));
+  delete bundle.platforms.mssw.authPath;
+  writeFileSync(bundlePath, JSON.stringify(bundle));
+  assert.notEqual(await store.read(base), null);
 });
 
 function getState(store, platforms, logs = []) {

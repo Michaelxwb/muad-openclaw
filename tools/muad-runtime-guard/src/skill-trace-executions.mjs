@@ -27,9 +27,12 @@ export function createSkillTraceExecutions({ now = Date.now, ttlMs = DEFAULT_TTL
     const executionId = textValue(input.executionId);
     const skillName = textValue(input.skillName);
     const key = keyFor(input);
-    if (!executionId || !skillName || !key) return false;
+    const sessionKey = canonicalSessionKey(input.sessionKey);
+    // resolve_exec_env may have no runId yet: a session-only entry still lets
+    // that exec resolve; the later audit report promotes it to the run key.
+    if (!executionId || !skillName || (!key && !sessionKey)) return false;
     const existing = byExecution.get(executionId);
-    if (existing && existing.key !== key) return false;
+    if (existing && existing.key && key && existing.key !== key) return false;
     const entry = existing ?? { executionId };
     const previousSessionKey = entry.sessionKey;
     const previousAgentId = entry.agentId;
@@ -44,7 +47,7 @@ export function createSkillTraceExecutions({ now = Date.now, ttlMs = DEFAULT_TTL
       expiresAt: now() + ttlMs,
     });
     byExecution.set(executionId, entry);
-    keySet(key).add(executionId);
+    if (key) keySet(key).add(executionId);
     if (entry.sessionKey) sessionSet(entry.sessionKey, entry.agentId).add(executionId);
     if (previousSessionKey && (previousSessionKey !== entry.sessionKey || previousAgentId !== entry.agentId)) {
       sessionSet(previousSessionKey, previousAgentId).delete(executionId);
@@ -130,7 +133,8 @@ export function createSkillTraceExecutions({ now = Date.now, ttlMs = DEFAULT_TTL
         ids.delete(executionId);
         continue;
       }
-      if (key && entry.key !== key) continue;
+      // Session-only entries (registered without runId) belong to this turn too.
+      if (key && entry.key && entry.key !== key) continue;
       ids.delete(executionId);
       removed += 1;
     }

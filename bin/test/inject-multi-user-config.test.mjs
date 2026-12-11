@@ -189,6 +189,11 @@ test("renderer produces strict routes, isolated profiles, providers and plugin e
   // Public/private 目录级 grant（dir:true）无条件发出 → Skill 增删不改字节；
   // 只有 system Skill 保持 per-Skill。占位 name 经 sanitize 保持 schema-valid。
   assert.deepEqual(output.plugins.entries["muad-runtime-guard"].config.skillAuditGrants, [
+    {
+      agentId: "alice", name: "draft-skill",
+      rootPath: "/tmp/muad-runtime/workspace-alice/skill-staging",
+      source: "private", dir: true, draft: true,
+    },
     { agentId: "alice", name: "openclaw-skills", rootPath: "/opt/openclaw-skills", source: "public", dir: true },
     { agentId: "alice", name: "skills", rootPath: "/tmp/muad-runtime/workspace-alice/skills", source: "private", dir: true },
   ]);
@@ -497,5 +502,25 @@ test("renderer writes runtime.guard.skillRequestLimit into guard config", () => 
   assert.equal(
     renderOpenClawConfig(runtime).plugins.entries["muad-runtime-guard"].config.skillRequestLimit,
     50,
+  );
+});
+
+test("renderer writes runtime.guard.businessRequestRules into guard config", () => {
+  const defaultRuntime = parseRuntimeConfig(fixtureText);
+  assert.deepEqual(
+    renderOpenClawConfig(defaultRuntime).plugins.entries["muad-runtime-guard"].config.businessRequestRules,
+    [],
+    "old console DTO without rules must render an empty list",
+  );
+
+  const runtime = parseRuntimeConfig(fixtureText);
+  const rules = [
+    { match: "exact", path: "/gateway/mss-auth-acl-service/v1/certification/login_agent", limit: 5 },
+    { match: "glob", path: "/gateway/mss-auth-acl-service/*", intervalMs: 6000 },
+  ];
+  runtime.guard.businessRequestRules = rules;
+  assert.deepEqual(
+    renderOpenClawConfig(runtime).plugins.entries["muad-runtime-guard"].config.businessRequestRules,
+    rules,
   );
 });

@@ -71,6 +71,7 @@ export type LoginFailReason =
   | "account_locked"
   | "rate_limited"
   | "missing_credential"
+  | "invalid_endpoint"
   | "network"
   | "unknown";
 

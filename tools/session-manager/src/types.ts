@@ -16,6 +16,7 @@ export type ResolvedPlatformCredential = {
   platform: string;
   credentialFingerprint: string;
   credentials: Record<string, unknown>;
+  authPath?: string;
 };
 
 /**
@@ -43,6 +44,9 @@ export type ScopedCredential = {
   platform: string;
   credentialFingerprint: string;
   credentials: Record<string, unknown>;
+  // Platform-level login path owned by the administrator; overrides the
+  // credential's sessionEndpoint when present.
+  authPath?: string;
 };
 
 export type Resolver = {

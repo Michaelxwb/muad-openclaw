@@ -522,3 +522,22 @@ function deferred() {
   const promise = new Promise((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+test("platform authPath from the resolver reaches the adapter unchanged", async (t) => {
+  const root = temporaryRoot(t);
+  const store = new SessionStore({ rootDir: root });
+  const seen = [];
+  const adapters = new AdapterRegistry([{
+    platform: "mssw",
+    refresh: async ({ credential }) => { seen.push(credential.authPath); return sessionState("mssw-cookie"); },
+  }]);
+  const resolved = multiPlatformCredential();
+  resolved.platforms = [{
+    ...resolved.platforms[1],
+    authPath: "/mss-auth-acl-service/v1/certification/login_agent",
+  }];
+  const service = makeService({ resolve: async () => resolved }, store, adapters);
+
+  await service.getState(context, "multi-report");
+  assert.deepEqual(seen, ["/mss-auth-acl-service/v1/certification/login_agent"]);
+});

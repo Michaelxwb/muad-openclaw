@@ -367,7 +367,7 @@ function validateGuard(value, agents, profiles) {
   // renderer falls back to the documented default (1000).
   assertExactKeys(
     value,
-    ["mainAgentId", "quarantineProfile", "agentProfiles", "skillRequestLimit"],
+    ["mainAgentId", "quarantineProfile", "agentProfiles", "skillRequestLimit", "businessRequestRules"],
     "runtime.guard",
     ["mainAgentId", "quarantineProfile", "agentProfiles"],
   );
@@ -376,6 +376,28 @@ function validateGuard(value, agents, profiles) {
     if (!Number.isInteger(value.skillRequestLimit) || value.skillRequestLimit < 0 || value.skillRequestLimit > 1000000) {
       throw new Error("runtime.guard.skillRequestLimit must be an integer between 0 and 1000000");
     }
+  }
+  if (value.businessRequestRules !== undefined) {
+    assertArray(value.businessRequestRules, "runtime.guard.businessRequestRules");
+    if (value.businessRequestRules.length > 50) throw new Error("runtime.guard.businessRequestRules accepts at most 50 rules");
+    value.businessRequestRules.forEach((rule, index) => {
+      const label = `runtime.guard.businessRequestRules[${index}]`;
+      assertRecord(rule, label);
+      assertExactKeys(rule, ["match", "path", "limit", "intervalMs"], label, ["match", "path"]);
+      if (rule.match !== "exact" && rule.match !== "glob") throw new Error(`${label}.match must be exact or glob`);
+      if (typeof rule.path !== "string" || !rule.path.startsWith("/") || rule.path.length > 512 ||
+        /\s/u.test(rule.path) || rule.path.includes("://")) {
+        throw new Error(`${label}.path must be an absolute path without scheme or whitespace`);
+      }
+      if (rule.limit !== undefined &&
+        (!Number.isInteger(rule.limit) || rule.limit < 0 || rule.limit > 1000000)) {
+        throw new Error(`${label}.limit must be an integer between 0 and 1000000`);
+      }
+      if (rule.intervalMs !== undefined &&
+        (!Number.isInteger(rule.intervalMs) || rule.intervalMs < 0 || rule.intervalMs > 60000)) {
+        throw new Error(`${label}.intervalMs must be an integer between 0 and 60000`);
+      }
+    });
   }
   assertArray(value.agentProfiles, "runtime.guard.agentProfiles");
   const mapped = new Set();

@@ -137,3 +137,29 @@ function successResponse(apiKey, platform = "xdr") {
     },
   }), { status: 200 });
 }
+
+test("Resolver client carries the platform authPath and drops a malformed one", async () => {
+  const resolveWith = async (authPath) => {
+    const client = new ResolverClient({
+      baseURL: "http://console:8080",
+      readToken: async () => "service-token",
+      fetch: async () => new Response(JSON.stringify({
+        code: 0,
+        data: {
+          humanUserId: "user-a", podId: "pod-a", agentId: "alice", skillName: "xdr-query",
+          platforms: [{
+            platform: "mssw", credentialFingerprint: "sha256:credential",
+            credentials: { ak: "a", sk: "s", baseUrl: "https://mssw.internal" },
+            ...(authPath === undefined ? {} : { authPath }),
+          }],
+        },
+      }), { status: 200 }),
+    });
+    return client.resolve(makeResolveRequest("alice", "xdr-query"));
+  };
+
+  const direct = await resolveWith("/mss-auth-acl-service/v1/certification/login_agent");
+  assert.equal(direct.platforms[0].authPath, "/mss-auth-acl-service/v1/certification/login_agent");
+  assert.equal((await resolveWith(undefined)).platforms[0].authPath, undefined);
+  assert.equal((await resolveWith("https://evil.example/login")).platforms[0].authPath, undefined);
+});

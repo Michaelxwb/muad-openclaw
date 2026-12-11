@@ -104,6 +104,103 @@ func TestSettingsResourcesSkillRequestLimitValidation(t *testing.T) {
 	}
 }
 
+// S-04 [integration] 真实边界：业务接口规则 HTTP handler → repo → runtimeconfig
+// builder → openclaw-config-renderer（Node 真实实现）。
+func TestSettingsResourcesBusinessRequestRulesFlowToRuntimeConfig(t *testing.T) {
+	env := newTestEnv(t)
+	createPodThroughAPI(t, env, testPodBody)
+
+	response := env.do(http.MethodGet, "/api/v1/settings/resources", "")
+	assertBodyContains(t, response.Code, response.Body.String(), http.StatusOK, `"businessRequestRules":[]`)
+
+	before, err := env.store.GetPod("pod-a")
+	if err != nil {
+		t.Fatalf("GetPod before: %v", err)
+	}
+	body := `{"businessRequestRules":[
+		{"match":"exact","path":"/gateway/mss-auth-acl-service/v1/certification/login_agent","limit":5},
+		{"match":"glob","path":"/gateway/mss-auth-acl-service/*","intervalMs":6000}
+	]}`
+	response = env.do(http.MethodPut, "/api/v1/settings/resources", body)
+	assertStatus(t, response, http.StatusOK)
+	assertBodyContains(t, response.Code, response.Body.String(), http.StatusOK, `"affectedPodIds":["pod-a"]`)
+
+	after, err := env.store.GetPod("pod-a")
+	if err != nil {
+		t.Fatalf("GetPod after: %v", err)
+	}
+	if after.ConfigGeneration != before.ConfigGeneration+1 {
+		t.Fatalf("generation = %d, want %d", after.ConfigGeneration, before.ConfigGeneration+1)
+	}
+
+	result := buildSettingsRuntime(t, env, "pod-a")
+	rules := result.Config.Guard.BusinessRequestRules
+	if len(rules) != 2 || rules[0].Match != "exact" || rules[0].Limit != 5 ||
+		rules[1].Match != "glob" || rules[1].IntervalMs != 6000 {
+		t.Fatalf("guard.businessRequestRules = %+v", rules)
+	}
+	if !strings.Contains(string(result.CanonicalJSON), `"intervalMs":6000`) {
+		t.Fatalf("runtime config bytes lack the rule list:\n%s", result.CanonicalJSON)
+	}
+	guardConfig := renderGuardConfig(t, result.CanonicalJSON)
+	if !strings.Contains(guardConfig, `"businessRequestRules"`) ||
+		!strings.Contains(guardConfig, `/gateway/mss-auth-acl-service/*`) {
+		t.Fatalf("rendered guard config lacks the rule list: %s", guardConfig)
+	}
+
+	// 未变化不触发 apply。
+	response = env.do(http.MethodPut, "/api/v1/settings/resources", body)
+	assertStatus(t, response, http.StatusOK)
+	repeated, err := env.store.GetPod("pod-a")
+	if err != nil {
+		t.Fatalf("GetPod repeated: %v", err)
+	}
+	if repeated.ConfigGeneration != after.ConfigGeneration {
+		t.Fatalf("unchanged rules advanced generation: %d -> %d",
+			after.ConfigGeneration, repeated.ConfigGeneration)
+	}
+}
+
+func TestSettingsResourcesBusinessRequestRulesValidation(t *testing.T) {
+	env := newTestEnv(t)
+	createPodThroughAPI(t, env, testPodBody)
+
+	for _, body := range []string{
+		`{"businessRequestRules":[{"match":"regex","path":"/a","limit":1,"intervalMs":0}]}`,
+		`{"businessRequestRules":[{"match":"exact","path":"relative","limit":1,"intervalMs":0}]}`,
+		`{"businessRequestRules":[{"match":"exact","path":"/a","limit":-1,"intervalMs":0}]}`,
+		`{"businessRequestRules":[{"match":"exact","path":"/a","limit":1,"intervalMs":70000}]}`,
+		`{"businessRequestRules":[{"match":"exact","path":"/a","limit":1},{"match":"exact","path":"/a","limit":2}]}`,
+		`{"businessRequestRules":[{"match":"exact","path":"/a","limit":1},{"match":"exact","path":" /a","limit":2}]}`,
+	} {
+		response := env.do(http.MethodPut, "/api/v1/settings/resources", body)
+		assertBodyContains(t, response.Code, response.Body.String(), http.StatusBadRequest, `"code":40003`)
+	}
+
+	if _, err := env.store.GetResourceGlobal(); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("invalid rules persisted a global resource config: %v", err)
+	}
+}
+
+func TestSettingsResourcesBusinessRequestRulesTrimPathsBeforeStoring(t *testing.T) {
+	env := newTestEnv(t)
+	createPodThroughAPI(t, env, testPodBody)
+
+	response := env.do(http.MethodPut, "/api/v1/settings/resources",
+		`{"businessRequestRules":[{"match":"exact","path":" /api/items ","limit":2}]}`)
+	assertStatus(t, response, http.StatusOK)
+
+	response = env.do(http.MethodGet, "/api/v1/settings/resources", "")
+	assertBodyContains(t, response.Code, response.Body.String(), http.StatusOK, `"path":"/api/items"`)
+
+	// The runtime builder rejects untrimmed paths, so the trimmed value must be
+	// what reaches the guard config.
+	result := buildSettingsRuntime(t, env, "pod-a")
+	if rules := result.Config.Guard.BusinessRequestRules; len(rules) != 1 || rules[0].Path != "/api/items" {
+		t.Fatalf("guard.businessRequestRules = %+v", rules)
+	}
+}
+
 func buildSettingsRuntime(t *testing.T, env *testEnv, podID string) runtimeconfig.Result {
 	t.Helper()
 	builder, err := runtimeconfig.New(env.store, env.cipher, runtimeconfig.Options{

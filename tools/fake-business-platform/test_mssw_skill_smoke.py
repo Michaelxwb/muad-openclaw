@@ -187,6 +187,16 @@ def main() -> int:
     BASE_HOST = urlparse(base_url).netloc
     try:
         session = login(base_url, str(ready["ak"]), str(ready["sk"]))
+        business = "/gateway/mss-auth-acl-service/v1/business/items"
+        business_headers = {CSRF_HEADER: session.cookies.get("csrf_token", "")}
+        items = session.get(base_url + business, headers=business_headers, timeout=5)
+        assert items.status_code == 200 and items.json()["code"] == 0, items.text
+        detail = session.get(base_url + business + "/42", headers=business_headers, timeout=5)
+        assert detail.status_code == 200 and detail.json()["id"] == "42", detail.text
+        created = session.post(base_url + business, headers=business_headers, json={"name": "probe"}, timeout=5)
+        assert created.json().get("echo") == {"name": "probe"}, created.text
+        anonymous = requests.get(base_url + business, timeout=5)
+        assert anonymous.status_code == 401, anonymous.text
         with tempfile.TemporaryDirectory(prefix="mssw-skill-smoke-") as temporary:
             root = Path(temporary)
             state_path = root / "mssw-platform-smoke.session.json"

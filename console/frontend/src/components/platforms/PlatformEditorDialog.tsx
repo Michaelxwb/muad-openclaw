@@ -19,6 +19,7 @@ interface Form {
   platform: string;
   displayName: string;
   baseUrl: string;
+  authPath: string;
   enabled: boolean;
 }
 
@@ -27,6 +28,7 @@ function initialForm(platform: Platform | null): Form {
     platform: platform?.platform ?? "",
     displayName: platform?.displayName ?? "",
     baseUrl: platform?.baseUrl ?? "",
+    authPath: platform?.authPath ?? "",
     enabled: platform?.enabled ?? true,
   };
 }
@@ -86,6 +88,7 @@ function usePlatformEditor(props: Props) {
         await api.patchPlatform(props.platform.platform, {
           displayName: form.displayName.trim(),
           baseUrl: form.baseUrl.trim(),
+          authPath: form.authPath.trim(),
           enabled: form.enabled,
         });
       } else {
@@ -93,6 +96,7 @@ function usePlatformEditor(props: Props) {
           platform: form.platform,
           displayName: form.displayName.trim(),
           baseUrl: form.baseUrl.trim(),
+          authPath: form.authPath.trim(),
           enabled: form.enabled,
         });
       }
@@ -143,6 +147,14 @@ function PlatformFields({
           value={form.baseUrl}
           placeholder={t("platform.baseUrlPlaceholder")}
           onChange={(baseUrl) => setForm({ ...form, baseUrl })}
+        />
+      </Field>
+      <Field label={t("platform.authPath")}>
+        <Input
+          aria-label={t("platform.authPathAria")}
+          value={form.authPath}
+          placeholder={t("platform.authPathPlaceholder")}
+          onChange={(authPath) => setForm({ ...form, authPath })}
         />
       </Field>
       <Field label={t("platform.enabled")}>

@@ -16,6 +16,8 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
+from ._rules import RuleSet
+
 try:  # pragma: no cover - Windows has no fcntl
     import fcntl
 except ImportError:  # pragma: no cover
@@ -175,11 +177,24 @@ class TraceRecorder:
         self._aborted = False
         self._summary_written = False
         self._shared = _SharedCounter(spool_path) if limit > 0 and spool_path else None
+        self._rules = RuleSet.from_env(spool_path) if spool_path else None
 
     # -- request lifecycle ------------------------------------------------- #
 
     def admit(self, host, method, path):
-        """Count one attempt and terminate before sending the N+1 request."""
+        """Apply per-URL rules, then the global cap, before sending."""
+        if self._rules is not None:
+            verdict = self._rules.admit(path)
+            if verdict.wait_seconds > 0:
+                time.sleep(verdict.wait_seconds)
+                self._rules.record_throttle(verdict.wait_seconds)
+            if verdict.abort is not None:
+                rule, count = verdict.abort
+                with self._lock:
+                    self._aborted = True
+                    self._write_rule_abort_locked(host, method, path, rule, count)
+                    self._write_summary_locked()
+                _terminate(EXIT_REQUEST_LIMIT)
         terminate_now = False
         already_aborted = False
         with self._lock:
@@ -258,6 +273,20 @@ class TraceRecorder:
             }
         )
 
+    def _write_rule_abort_locked(self, host, method, path, rule, count):
+        self._write_locked(
+            {
+                "v": 1,
+                "ts": _now_iso(),
+                "kind": "abort",
+                "reason": "request_rule_limit",
+                "interface": "%s %s %s" % (method, host, path),
+                "rule": rule["path"],
+                "count": count,
+                "limit": rule["limit"],
+            }
+        )
+
     def _write_summary_locked(self):
         if self._summary_written:
             return
@@ -269,6 +298,9 @@ class TraceRecorder:
             ),
             key=lambda item: (-item["count"], item["host"], item["method"], item["path"]),
         )[:TOP_INTERFACE_LIMIT]
+        throttle_waits, throttle_ms = (
+            self._rules.throttle_totals() if self._rules is not None else (0, 0)
+        )
         self._write_locked(
             {
                 "v": 1,
@@ -279,6 +311,8 @@ class TraceRecorder:
                 "hosts": dict(self._hosts),
                 "topInterfaces": top,
                 "maxBurst10s": self._max_burst,
+                "throttleWaits": throttle_waits,
+                "throttleMs": throttle_ms,
                 "truncated": self._truncated,
                 "aborted": self._aborted,
             }

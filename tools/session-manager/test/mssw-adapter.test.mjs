@@ -560,3 +560,172 @@ test("mssw adapter rejects malformed hostHeader values", async () => {
     expectMissing,
   );
 });
+
+test("mssw adapter lets the platform authPath override the credential sessionEndpoint", async () => {
+  const requests = [];
+  const adapter = new MSSWSessionAdapter(async (url, options) => {
+    requests.push({ url: String(url), authorization: options.headers.Authorization });
+    if (String(url).endsWith("/get_token")) {
+      return new Response("", {
+        status: 200,
+        headers: { "set-cookie": "csrf_token=csrf-value; Path=/; HttpOnly" },
+      });
+    }
+    return new Response("", {
+      status: 200,
+      headers: { "set-cookie": "soc-token=jwt-value; Path=/; HttpOnly" },
+    });
+  }, () => 1786361604);
+
+  const credential = {
+    humanUserId: "user-a", podId: "pod-a", agentId: "alice", skillName: "mssw-query",
+    platform: "mssw", credentialFingerprint: "sha256:credential",
+    authPath: "/mss-auth-acl-service/v1/certification/login_agent",
+    credentials: {
+      baseUrl: "https://sitmssw.soar.sangfor.com",
+      // Unchanged legacy value: the platform config wins, the user credential is not edited.
+      sessionEndpoint: "/gateway/mss-auth-acl-service/v1/certification/login_agent",
+      ak: "agent_ak_test", sk: "secret-sk-value", csrfEnabled: true,
+    },
+  };
+
+  await adapter.refresh({ credential, signal: new AbortController().signal });
+
+  assert.equal(
+    requests[0].url,
+    "https://sitmssw.soar.sangfor.com/mss-auth-acl-service/v1/certification/get_token",
+  );
+  assert.equal(
+    requests[1].url,
+    "https://sitmssw.soar.sangfor.com/mss-auth-acl-service/v1/certification/login_agent",
+  );
+  const expectedCanonical = makeCanonicalRequest(
+    "POST", "/v1/certification/login_agent", "",
+    { "content-type": "application/json", "sign-date": "1786361604" }, "",
+  );
+  const expectedSignature = computeSignature(
+    makeSignStr("HMAC-SHA256", "1786361604", expectedCanonical),
+    "secret-sk-value",
+  );
+  assert.equal(requests[1].authorization.includes(`Signature=${expectedSignature},`), true);
+});
+
+test("mssw adapter accepts a platform authPath when the credential has no sessionEndpoint", async () => {
+  const requests = [];
+  const adapter = new MSSWSessionAdapter(async (url) => {
+    requests.push(String(url));
+    return new Response("", {
+      status: 200,
+      headers: { "set-cookie": "soc-token=jwt-value; Path=/; HttpOnly" },
+    });
+  });
+
+  await adapter.refresh({
+    credential: {
+      humanUserId: "user-a", podId: "pod-a", agentId: "alice", skillName: "mssw-query",
+      platform: "mssw", credentialFingerprint: "sha256:credential",
+      authPath: "/mss-auth-acl-service/v1/certification/login_agent",
+      credentials: {
+        baseUrl: "https://sitmssw.soar.sangfor.com", ak: "agent_ak_test", sk: "secret-sk-value",
+      },
+    },
+    signal: new AbortController().signal,
+  });
+
+  assert.deepEqual(requests, [
+    "https://sitmssw.soar.sangfor.com/mss-auth-acl-service/v1/certification/login_agent",
+  ]);
+});
+
+test("mssw adapter validation accepts a platform authPath when the credential has no sessionEndpoint", async () => {
+  const requests = [];
+  const adapter = new MSSWSessionAdapter(async (url) => {
+    requests.push(String(url));
+    return new Response("ok", { status: 200 });
+  });
+
+  const state = {
+    cookies: [{ name: "soc-token", value: "jwt-value", domain: "sitmssw.soar.sangfor.com", path: "/" }],
+    storageState: { cookies: [], origins: [] },
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const valid = await adapter.validate({
+    credential: {
+      humanUserId: "user-a", podId: "pod-a", agentId: "alice", skillName: "mssw-query",
+      platform: "mssw", credentialFingerprint: "sha256:credential",
+      authPath: "/mss-auth-acl-service/v1/certification/login_agent",
+      credentials: {
+        baseUrl: "https://sitmssw.soar.sangfor.com",
+        healthEndpoint: "/v1/rtt", ak: "agent_ak_test", sk: "secret-sk-value",
+      },
+    },
+    signal: new AbortController().signal,
+    state,
+  });
+
+  assert.equal(valid, true);
+  assert.deepEqual(requests, ["https://sitmssw.soar.sangfor.com/v1/rtt"]);
+});
+
+test("mssw adapter refuses an authPath that leaves the baseUrl origin", async () => {
+  let calls = 0;
+  const adapter = new MSSWSessionAdapter(async () => {
+    calls += 1;
+    return new Response("", { status: 200 });
+  });
+
+  for (const authPath of ["//evil.example/x", "https://evil.example/x", "/\\evil.example/x"]) {
+    await assert.rejects(
+      () => adapter.refresh({
+        credential: {
+          humanUserId: "user-a", podId: "pod-a", agentId: "alice", skillName: "mssw-query",
+          platform: "mssw", credentialFingerprint: "sha256:credential",
+          authPath,
+          credentials: {
+            baseUrl: "https://sitmssw.soar.sangfor.com", ak: "agent_ak_test", sk: "secret-sk-value",
+          },
+        },
+        signal: new AbortController().signal,
+      }),
+      (error) => error instanceof PlatformAdapterError
+        && error.reason === "invalid_endpoint"
+        && error.authenticationFailed === true && error.retryable === false,
+    );
+  }
+  assert.equal(calls, 0);
+});
+
+test("mssw adapter fetches the CSRF token from the entry named by the credential sessionEndpoint", async () => {
+  const requests = [];
+  const adapter = new MSSWSessionAdapter(async (url) => {
+    requests.push(String(url));
+    if (String(url).endsWith("/get_token")) {
+      return new Response("", {
+        status: 200,
+        headers: { "set-cookie": "csrf_token=csrf-value; Path=/; HttpOnly" },
+      });
+    }
+    return new Response("", {
+      status: 200,
+      headers: { "set-cookie": "soc-token=jwt-value; Path=/; HttpOnly" },
+    });
+  });
+
+  await adapter.refresh({
+    credential: {
+      humanUserId: "user-a", podId: "pod-a", agentId: "alice", skillName: "mssw-query",
+      platform: "mssw", credentialFingerprint: "sha256:credential",
+      credentials: {
+        baseUrl: "https://sitmssw.soar.sangfor.com",
+        sessionEndpoint: "/mss-auth-acl-service/v1/certification/login_agent",
+        ak: "agent_ak_test", sk: "secret-sk-value", csrfEnabled: true,
+      },
+    },
+    signal: new AbortController().signal,
+  });
+
+  assert.deepEqual(requests, [
+    "https://sitmssw.soar.sangfor.com/mss-auth-acl-service/v1/certification/get_token",
+    "https://sitmssw.soar.sangfor.com/mss-auth-acl-service/v1/certification/login_agent",
+  ]);
+});

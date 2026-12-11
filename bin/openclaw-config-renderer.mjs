@@ -421,6 +421,7 @@ function renderPlugins(output, runtime) {
           maxLongTaskConcurrency: runtime.concurrency.maxLongTasksPerUserAgent,
           skillRequestLimit: runtime.guard.skillRequestLimit ?? 1000,
           businessHosts: renderBusinessHosts(runtime),
+          businessRequestRules: runtime.guard.businessRequestRules ?? [],
           locale: runtime.locale || "zh",
           consoleInternalURL: runtime.consoleInternalUrl,
           serviceTokenFile: runtime.serviceTokenFile,
@@ -453,6 +454,9 @@ function renderSkillAuditGrants(runtime) {
   const grants = [];
   const publicRoot = runtime.skills.publicDirectory;
   const privateRoot = runtime.skills.privateRoot;
+  const workspaceByAgent = new Map(
+    (runtime.sessionManager?.agents ?? []).map((agent) => [agent.agentId, agent.workspace]),
+  );
   for (const policy of runtime.skills.agents) {
     const agentId = policy.agentId;
     // Public and private Skills are covered by directory grants so the guard
@@ -473,6 +477,20 @@ function renderSkillAuditGrants(runtime) {
       source: "private",
       dir: true,
     });
+    // User-written drafts under the agent workspace are attributed too: without
+    // a grant the guard would skip them, and the per-execution caps plus the
+    // per-URL rules would never reach them.
+    const stagingWorkspace = workspaceByAgent.get(agentId);
+    if (stagingWorkspace) {
+      grants.push({
+        agentId,
+        name: sanitizeGrantName("draft-skill"),
+        rootPath: join(stagingWorkspace, "skill-staging"),
+        source: "private",
+        dir: true,
+        draft: true,
+      });
+    }
     // System Skills ship with the image and are not hot-changed; keep them
     // per-Skill so the guard's exact-name match stays precise.
     for (const skill of policy.allowed) {

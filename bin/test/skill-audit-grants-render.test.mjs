@@ -27,7 +27,10 @@ test("renderer emits directory grants for public/private and keeps system per-Sk
   const grants = rendered.plugins.entries["muad-runtime-guard"].config.skillAuditGrants;
 
   const publicGrant = grants.find((grant) => grant.source === "public");
-  const privateGrant = grants.find((grant) => grant.source === "private");
+  const privateGrant = grants.find(
+    (grant) => grant.source === "private" && grant.draft !== true,
+  );
+  const draftGrant = grants.find((grant) => grant.draft === true);
   const systemGrants = grants.filter((grant) => grant.source === "system");
 
   assert.equal(publicGrant.dir, true);
@@ -36,6 +39,11 @@ test("renderer emits directory grants for public/private and keeps system per-Sk
   assert.equal(privateGrant.dir, true);
   assert.equal(privateGrant.agentId, "alice");
   assert.equal(privateGrant.rootPath, "/tmp/muad-runtime/workspace-alice/skills");
+
+  // 草稿目录同样纳入审计归属，但不计入已安装 Skill：上限/频控/trace 全部照常生效。
+  assert.equal(draftGrant.dir, true);
+  assert.equal(draftGrant.agentId, "alice");
+  assert.equal(draftGrant.rootPath, "/tmp/muad-runtime/workspace-alice/skill-staging");
 
   // 占位 name 必须保持 guard SKILL_NAME_PATTERN schema-valid（旧 guard 忽略 dir 也会校验）。
   for (const grant of grants) assert.match(grant.name, GRANT_NAME_PATTERN);

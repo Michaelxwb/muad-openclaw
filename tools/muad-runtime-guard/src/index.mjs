@@ -71,11 +71,15 @@ const plugin = {
       log: (message) => api.logger?.warn?.(message),
     });
     const skillTraceExecutions = installSkillTraceExecutions(globalThis);
+    // Created below (it needs the long-task manager); resolve_exec_env only
+    // runs after registration, so the indirection is safe.
+    let skillAuditHooks;
     const skillTraceHooks = createSkillTraceHooks({
       getConfig: () => latestGuardConfig(config),
       executions: skillTraceExecutions,
       client: createSkillTraceClient(config),
       trustedSender: skillProgressHooks.trustedSender,
+      matchExec: (event, ctx) => skillAuditHooks?.matchExec?.(event, ctx),
       log: (message) => api.logger?.warn?.(message),
     });
     installSkillTraceCleanup(globalThis, { log: (message) => api.logger?.warn?.(message) });
@@ -133,7 +137,16 @@ const plugin = {
     registerSkillProgressHooks(api, skillProgressHooks);
     registerSkillTraceHooks(api, skillTraceHooks);
     registerCrossUserGuard(api, config);
-    registerSkillAuditHooks(api, config, createSkillAuditClient(config), skillProgressHooks.activate, longTaskManager, skillTraceExecutions);
+    skillAuditHooks = createSkillAuditHooks({
+      config,
+      getConfig: () => latestGuardConfig(config),
+      manager: longTaskManager,
+      client: createSkillAuditClient(config),
+      executions: skillTraceExecutions,
+      onSkillActivated: skillProgressHooks.activate,
+      log: (message) => api.logger?.warn?.(message),
+    });
+    registerSkillAuditHooks(api, skillAuditHooks);
     api.on("after_tool_call", longTaskHooks.afterToolCall, { priority: 900, timeoutMs: 1_000 });
     registerExecFailureLog(api);
     registerReloadPolicy(api);
@@ -306,16 +319,7 @@ function registerCrossUserGuard(api, config) {
   api.on("reply_payload_sending", hooks.replyPayloadSending, { priority: -850, timeoutMs: 1_000 });
 }
 
-function registerSkillAuditHooks(api, config, client, onSkillActivated, manager, executions) {
-  const hooks = createSkillAuditHooks({
-    config,
-    getConfig: () => latestGuardConfig(config),
-    manager,
-    client,
-    executions,
-    onSkillActivated,
-    log: (message) => api.logger?.warn?.(`[muad-runtime-guard]${message}`),
-  });
+function registerSkillAuditHooks(api, hooks) {
   api.on("before_dispatch", hooks.beforeDispatch, { priority: -100, timeoutMs: 1_000 });
   api.on("before_agent_run", hooks.beforeAgentRun, { priority: -100, timeoutMs: 1_000 });
   api.on("before_tool_call", hooks.beforeToolCall, { priority: -100, timeoutMs: 1_000 });

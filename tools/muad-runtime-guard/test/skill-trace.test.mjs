@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -36,6 +36,76 @@ test("SkillTrace resolve_exec_env injects execution env and creates a 0700/0600 
   assert.equal(env.MUAD_SKILL_REQUEST_LIMIT, "50");
   assert.equal(statSync(root).mode & 0o777, 0o700);
   assert.equal(statSync(env.MUAD_TRACE_SPOOL).mode & 0o777, 0o600);
+});
+
+test("resolve_exec_env registers the first direct Skill exec before before_tool_call", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "skill-trace-"));
+  const grantRoot = path.join(root, "skills");
+  mkdirSync(path.join(grantRoot, "xdr-query"), { recursive: true });
+  writeFileSync(path.join(grantRoot, "xdr-query", "SKILL.md"), "");
+  const config = {
+    skillRequestLimit: 50,
+    skillAuditGrants: [{
+      agentId: "alice", name: "xdr-query", rootPath: grantRoot, source: "public", dir: true,
+    }],
+  };
+  const executions = createSkillTraceExecutions();
+  const reports = [];
+  const client = { report: async (request) => { reports.push(request); return { ok: true }; } };
+  const audit = createSkillAuditHooks({ config, client, executions });
+  const trace = createSkillTraceHooks({
+    executions, client, getConfig: () => config, spoolRoot: root,
+    matchExec: (event, ctx) => audit.matchExec(event, ctx), log: () => {},
+  });
+  const params = { command: `python3 ${grantRoot}/xdr-query/scripts/run.py` };
+
+  // Real order: prepareBeforeToolCallParams (resolve_exec_env) runs first and
+  // has no runId yet; the very first exec must still receive its MUAD_* env.
+  const env = await trace.resolveExecEnv({ toolName: "exec", sessionKey: SESSION_KEY, params }, context());
+  assert.equal(env.MUAD_SKILL_NAME, "xdr-query");
+
+  await audit.beforeToolCall({ runId: "run-1", toolName: "exec", sessionKey: SESSION_KEY, params }, context());
+  const envWithRun = await trace.resolveExecEnv(
+    { toolName: "exec", runId: "run-1", sessionKey: SESSION_KEY }, context(),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(envWithRun.MUAD_EXECUTION_ID, env.MUAD_EXECUTION_ID);
+  assert.deepEqual(new Set(reports.map((request) => request.executionId)),
+    new Set([env.MUAD_EXECUTION_ID]));
+});
+
+test("audit before_tool_call without runId reuses the resolve_exec_env registration", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "skill-trace-"));
+  const grantRoot = path.join(root, "skills");
+  mkdirSync(path.join(grantRoot, "xdr-query"), { recursive: true });
+  writeFileSync(path.join(grantRoot, "xdr-query", "SKILL.md"), "");
+  const config = {
+    skillRequestLimit: 50,
+    skillAuditGrants: [{
+      agentId: "alice", name: "xdr-query", rootPath: grantRoot, source: "public", dir: true,
+    }],
+  };
+  const executions = createSkillTraceExecutions();
+  const reports = [];
+  const client = { report: async (request) => { reports.push(request); return { ok: true }; } };
+  const audit = createSkillAuditHooks({ config, client, executions });
+  const trace = createSkillTraceHooks({
+    executions, client, getConfig: () => config, spoolRoot: root,
+    matchExec: (event, ctx) => audit.matchExec(event, ctx), log: () => {},
+  });
+  const params = { command: `python3 ${grantRoot}/xdr-query/scripts/run.py` };
+
+  const env = await trace.resolveExecEnv({ toolName: "exec", sessionKey: SESSION_KEY, params }, context());
+  // No runId anywhere in this flow: the audit report must not register a
+  // second execution for the same session+skill.
+  await audit.beforeToolCall({ toolName: "exec", sessionKey: SESSION_KEY, params }, context());
+  const second = await trace.resolveExecEnv({ toolName: "exec", sessionKey: SESSION_KEY }, context());
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(second.MUAD_EXECUTION_ID, env.MUAD_EXECUTION_ID);
+  assert.deepEqual(new Set(reports.map((request) => request.executionId)),
+    new Set([env.MUAD_EXECUTION_ID]));
 });
 
 test("SkillTrace aggregates multi-process counts from the SDK sidecar", () => {
@@ -104,6 +174,17 @@ test("cumulative counter snapshots are merged idempotently across upload batches
   assert.equal(merged.aborted, true);
   assert.equal(merged.abortCount, 4);
   assert.deepEqual(merged.topInterfaces, snapshot.topInterfaces);
+});
+
+test("throttle totals survive multi-batch merges", () => {
+  const accumulator = createTraceMetricsAccumulator();
+
+  // The SDK summary is cumulative per execution; repeated batches must not add up.
+  accumulator.merge({ cumulative: true, hasSummary: true, requestCount: 2, throttleWaits: 1, throttleMs: 990 });
+  accumulator.merge({ cumulative: true, hasSummary: true, requestCount: 2, throttleWaits: 1, throttleMs: 990 });
+  const merged = accumulator.snapshot();
+  assert.equal(merged.throttleWaits, 1);
+  assert.equal(merged.throttleMs, 990);
 });
 
 test("incremental summaries without a sidecar still add up", () => {
@@ -244,6 +325,30 @@ test("SkillTrace parses 500 helper events plus a 600-request summary and carries
   assert.equal(parsed.events[0].traceId, "tr-1");
   assert.equal(parsed.events[1].traceId, "tr-2");
   assert.doesNotMatch(JSON.stringify(parsed.events), /cookie|authorization|password/iu);
+});
+
+test("SkillTrace parses throttle counters and names the rule on a rule abort", () => {
+  const lines = [
+    httpLine(1),
+    JSON.stringify({
+      v: 1, ts: "2026-10-17T06:02:01Z", kind: "abort", reason: "request_rule_limit",
+      interface: "GET mssw /gateway/a/login", rule: "/gateway/a/*", count: 3, limit: 2,
+    }),
+    JSON.stringify({
+      v: 1, kind: "summary", totalRequests: 3,
+      throttleWaits: 2, throttleMs: 120, aborted: true,
+    }),
+  ];
+
+  const parsed = parseSkillTraceSpool(lines.join("\n"), { executionId: EXECUTION_ID });
+
+  assert.equal(parsed.metrics.throttleWaits, 2);
+  assert.equal(parsed.metrics.throttleMs, 120);
+  assert.match(parsed.metrics.abortReason, /^request_rule_limit/u);
+  assert.match(parsed.metrics.abortReason, /\/gateway\/a\/\*/u);
+  const abortEvent = parsed.events.find((event) => event.kind === "abort");
+  assert.match(abortEvent.summary, /request_rule_limit/u);
+  assert.match(abortEvent.summary, /limit=2/u);
 });
 
 test("SkillTrace caps parsed events at 2000 and marks the detail truncated", () => {
@@ -739,3 +844,29 @@ function summaryLine(count) {
     aborted: false,
   });
 }
+
+test("SkillTrace resolve_exec_env injects per-URL request rules", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "skill-trace-"));
+  const rules = [
+    { match: "exact", path: "/gateway/mss-auth-acl-service/v1/certification/login_agent", limit: 5, intervalMs: 0 },
+    { match: "glob", path: "/gateway/mss-auth-acl-service/*", limit: 0, intervalMs: 6000 },
+  ];
+  const { hooks, executions } = setup({
+    spoolRoot: root, config: { businessHosts: [], businessRequestRules: rules },
+  });
+  register(executions, { executionId: EXECUTION_ID, skillName: "xdr-query" });
+
+  const env = await hooks.resolveExecEnv(event(), context());
+
+  assert.deepEqual(JSON.parse(env.MUAD_URL_REQUEST_RULES), rules);
+});
+
+test("SkillTrace omits the rule env when no per-URL rule is configured", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "skill-trace-"));
+  const { hooks, executions } = setup({ spoolRoot: root, config: { businessRequestRules: [] } });
+  register(executions, { executionId: EXECUTION_ID, skillName: "xdr-query" });
+
+  const env = await hooks.resolveExecEnv(event(), context());
+
+  assert.equal(env.MUAD_URL_REQUEST_RULES, undefined);
+});

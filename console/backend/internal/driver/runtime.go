@@ -26,6 +26,10 @@ const (
 	DefaultSkillRequestLimit = 1000
 	// MaxSkillRequestLimit bounds the configurable per-execution request cap.
 	MaxSkillRequestLimit = 1000000
+	// MaxBusinessRequestRules bounds the per-URL rule list size.
+	MaxBusinessRequestRules = 50
+	// MaxBusinessRequestIntervalMs bounds the optional per-URL throttle.
+	MaxBusinessRequestIntervalMs = 60000
 )
 
 type RuntimeStartupMode string
@@ -435,6 +439,19 @@ type RuntimeGuard struct {
 	// SkillRequestLimit is the per-execution request cap enforced by the guard
 	// when injecting MUAD_SKILL_REQUEST_LIMIT; 0 means unlimited.
 	SkillRequestLimit int `json:"skillRequestLimit"`
+	// BusinessRequestRules are the administrator-defined per-URL caps injected
+	// as MUAD_URL_REQUEST_RULES; empty means no per-URL rules.
+	BusinessRequestRules []RuntimeRequestRule `json:"businessRequestRules,omitempty"`
+}
+
+// RuntimeRequestRule is one administrator-defined business interface rule.
+// Limit 0 inherits the global SkillRequestLimit; IntervalMs 0 disables
+// throttling. Path is matched against the normalized request path.
+type RuntimeRequestRule struct {
+	Match      string `json:"match"` // exact | glob
+	Path       string `json:"path"`
+	Limit      int    `json:"limit,omitempty"`
+	IntervalMs int    `json:"intervalMs,omitempty"`
 }
 
 type RuntimeAgentProfile struct {
@@ -460,6 +477,9 @@ func (config RuntimeConfigV1) Validate() error {
 	if config.Guard.SkillRequestLimit < 0 || config.Guard.SkillRequestLimit > MaxSkillRequestLimit {
 		return ErrInvalidRuntimeConfig
 	}
+	if err := validateRuntimeRequestRules(config.Guard.BusinessRequestRules); err != nil {
+		return err
+	}
 	if err := validateRuntimeChannels(config.Channels); err != nil {
 		return err
 	}
@@ -470,6 +490,26 @@ func (config RuntimeConfigV1) Validate() error {
 		return err
 	}
 	return validateRuntimeReferences(config)
+}
+
+func validateRuntimeRequestRules(rules []RuntimeRequestRule) error {
+	if len(rules) > MaxBusinessRequestRules {
+		return ErrInvalidRuntimeConfig
+	}
+	for _, rule := range rules {
+		if rule.Match != "exact" && rule.Match != "glob" {
+			return ErrInvalidRuntimeConfig
+		}
+		if !strings.HasPrefix(rule.Path, "/") || len(rule.Path) > 512 ||
+			strings.ContainsAny(rule.Path, " \t\r\n") || strings.Contains(rule.Path, "://") {
+			return ErrInvalidRuntimeConfig
+		}
+		if rule.Limit < 0 || rule.Limit > MaxSkillRequestLimit ||
+			rule.IntervalMs < 0 || rule.IntervalMs > MaxBusinessRequestIntervalMs {
+			return ErrInvalidRuntimeConfig
+		}
+	}
+	return nil
 }
 
 func validateRuntimeChannels(channels RuntimeChannels) error {

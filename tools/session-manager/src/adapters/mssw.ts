@@ -123,12 +123,24 @@ export class MSSWSessionAdapter implements PlatformAdapter {
 
   async refresh(input: AdapterRefreshInput): Promise<AdapterSessionState> {
     if (input.credential.platform !== this.platform) throw new PlatformAdapterError();
-    const credential = parseCredential(input.credential.credentials);
+    // The platform-level authPath (administrator-owned) wins over the per-user
+    // sessionEndpoint so one config change covers every user credential.
+    const authPath = input.credential.authPath ?? "";
+    const credential = parseCredential(input.credential.credentials, authPath);
     try {
       const url = new URL(credential.sessionEndpoint, withTrailingSlash(credential.baseUrl));
+      // A protocol-relative or absolute authPath ("//evil", "https://evil") would
+      // send the signature and credentials to another host; stay on baseUrl.
+      if (url.origin !== new URL(credential.baseUrl).origin) {
+        throw new PlatformAdapterError(
+          true, false, "invalid_endpoint", "sessionEndpoint must stay on the baseUrl origin",
+        );
+      }
       const body = "";
       const signPath = stripGatewayPrefix(url.pathname, this.#branchTag);
-      const csrfToken = credential.csrfEnabled ? await this.#fetchCSRFToken(credential, input.signal) : "";
+      const csrfToken = credential.csrfEnabled
+        ? await this.#fetchCSRFToken(credential, csrfTokenPath(url.pathname, this.#branchTag), input.signal)
+        : "";
       this.#log(`[session-manager] platform=${this.platform} login request path=${signPath} csrf=${credential.csrfEnabled ? "on" : "off"}`);
       const response = await this.#fetch(url, {
         method: "POST",
@@ -146,7 +158,7 @@ export class MSSWSessionAdapter implements PlatformAdapter {
 
   async validate(input: AdapterValidateInput): Promise<boolean> {
     if (input.credential.platform !== this.platform) throw new PlatformAdapterError();
-    const credential = parseCredential(input.credential.credentials);
+    const credential = parseCredential(input.credential.credentials, input.credential.authPath ?? "");
     const endpoint = credential.healthEndpoint;
     if (!endpoint) return true;
     try {
@@ -168,8 +180,10 @@ export class MSSWSessionAdapter implements PlatformAdapter {
     }
   }
 
-  async #fetchCSRFToken(credential: MSSWCredential, signal: AbortSignal): Promise<string> {
-    const url = new URL(GET_TOKEN_PATH, withTrailingSlash(credential.baseUrl));
+  async #fetchCSRFToken(
+    credential: MSSWCredential, tokenPath: string, signal: AbortSignal,
+  ): Promise<string> {
+    const url = new URL(tokenPath, withTrailingSlash(credential.baseUrl));
     const response = await this.#fetch(url, {
       method: "GET",
       signal,
@@ -234,6 +248,14 @@ export function makeSignStr(algorithm: string, dateTime: string, canonical: stri
 
 export function computeSignature(signStr: string, sk: string): string {
   return createHmac("sha256", sk).update(signStr).digest("hex").toUpperCase();
+}
+
+// A direct ingress entry serves the CSRF route under the service prefix in the
+// resolved login path (authPath or the credential's own endpoint); every other
+// entry keeps the root-level route.
+function csrfTokenPath(loginPath: string, branchTag: string): string {
+  const direct = branchTag === MSSW_BRANCH_TAG && loginPath.startsWith(`${MSSW_SERVICE_PREFIX}/`);
+  return direct ? `${MSSW_SERVICE_PREFIX}${GET_TOKEN_PATH}` : GET_TOKEN_PATH;
 }
 
 export function stripGatewayPrefix(path: string, branchTag = ""): string {
@@ -328,11 +350,12 @@ function sessionExpiry(credential: MSSWCredential, now: () => number): string {
   return new Date((now() + seconds) * 1000).toISOString();
 }
 
-function parseCredential(credentials: Record<string, unknown>): MSSWCredential {
+function parseCredential(credentials: Record<string, unknown>, authPath = ""): MSSWCredential {
   const ak = optionalString(credentials.ak);
   const sk = optionalString(credentials.sk);
   const baseUrl = optionalString(credentials.baseUrl);
-  const sessionEndpoint = optionalString(credentials.sessionEndpoint);
+  // The platform-level authPath wins and makes the per-user sessionEndpoint optional.
+  const sessionEndpoint = authPath || optionalString(credentials.sessionEndpoint);
   const healthEndpoint = optionalString(credentials.healthEndpoint);
   const hostHeader = parseHostHeader(credentials.hostHeader);
   if (!ak || !sk || !baseUrl || !sessionEndpoint) {

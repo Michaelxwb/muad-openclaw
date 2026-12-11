@@ -3,6 +3,7 @@ import { POD_SERVICE_TOKEN_FILE } from "./binding-client.mjs";
 const ID_PATTERN = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/u;
 const DEFAULT_SKILL_REQUEST_LIMIT = 1_000;
 const MAX_SKILL_REQUEST_LIMIT = 1_000_000;
+const MAX_BUSINESS_RULE_INTERVAL_MS = 60_000;
 
 export function parseGuardConfig(value) {
   const input = isRecord(value) ? value : {};
@@ -22,6 +23,7 @@ export function parseGuardConfig(value) {
   const maxLongTaskConcurrency = input.maxLongTaskConcurrency;
   const skillRequestLimit = input.skillRequestLimit;
   const businessHosts = parseBusinessHosts(input.businessHosts);
+  const businessRequestRules = parseBusinessRequestRules(input.businessRequestRules);
   const valid = Number.isInteger(generation) && generation > 0 && mainAgentId === "main" &&
     ID_PATTERN.test(quarantineProfile) && validURL(consoleInternalURL) &&
     serviceTokenFile === POD_SERVICE_TOKEN_FILE && agentProfiles !== null && sessionAgentIds !== null &&
@@ -32,7 +34,7 @@ export function parseGuardConfig(value) {
     agentProfiles.every((mapping) => mapping.profile !== quarantineProfile) &&
     supportedLocale(locale) &&
     validSkillRequestLimit(skillRequestLimit) &&
-    businessHosts !== null &&
+    businessHosts !== null && businessRequestRules !== null &&
     positiveInteger(maxBrowserConcurrency) && positiveInteger(maxSkillConcurrency) &&
     positiveInteger(maxLongTaskConcurrency);
   return {
@@ -55,6 +57,7 @@ export function parseGuardConfig(value) {
       ? skillRequestLimit
       : DEFAULT_SKILL_REQUEST_LIMIT,
     businessHosts: businessHosts ?? [],
+    businessRequestRules: businessRequestRules ?? [],
   };
 }
 
@@ -70,6 +73,28 @@ function parseBusinessHosts(value) {
     hosts.push(host);
   }
   return Array.from(new Set(hosts));
+}
+
+function parseBusinessRequestRules(value) {
+  // Optional for legacy consoles: a missing field means no per-URL rules.
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 50) return null;
+  const output = [];
+  for (const item of value) {
+    if (!isRecord(item)) return null;
+    const match = String(item.match ?? "").trim();
+    const rulePath = String(item.path ?? "").trim();
+    const limit = item.limit === undefined ? 0 : item.limit;
+    const intervalMs = item.intervalMs === undefined ? 0 : item.intervalMs;
+    if ((match !== "exact" && match !== "glob") || !rulePath.startsWith("/") ||
+      rulePath.length > 512 || /\s/u.test(rulePath) || rulePath.includes("://") ||
+      !Number.isInteger(limit) || limit < 0 || limit > MAX_SKILL_REQUEST_LIMIT ||
+      !Number.isInteger(intervalMs) || intervalMs < 0 || intervalMs > MAX_BUSINESS_RULE_INTERVAL_MS) {
+      return null;
+    }
+    output.push({ match, path: rulePath, limit, intervalMs });
+  }
+  return output;
 }
 
 function validSkillRequestLimit(value) {
@@ -89,6 +114,7 @@ function parseSkillAuditGrants(value) {
     const rootPath = String(item.rootPath ?? "").trim();
     const source = String(item.source ?? "").trim();
     const dir = item.dir === true;
+    const draft = item.draft === true;
     const key = `${agentId}\0${rootPath}`;
     // Directory grants (public/private hot-change scopes) carry a placeholder
     // name; only per-Skill grants are matched by name, so the placeholder does
@@ -98,10 +124,10 @@ function parseSkillAuditGrants(value) {
     const nameValid = dir ? name.length > 0 : SKILL_NAME_PATTERN.test(name);
     const dirScopeValid = !dir || source === "public" || source === "private";
     if (!ID_PATTERN.test(agentId) || agentId === "main" || !nameValid || !dirScopeValid ||
-      !validSkillScope(source) || !rootPath.startsWith("/") || rootPath.includes("\0") ||
-      seenRoots.has(key)) return null;
+      (draft && !dir) || !validSkillScope(source) || !rootPath.startsWith("/") ||
+      rootPath.includes("\0") || seenRoots.has(key)) return null;
     seenRoots.add(key);
-    output.push({ agentId, name, rootPath, source, dir });
+    output.push({ agentId, name, rootPath, source, dir, ...(draft ? { draft: true } : {}) });
   }
   return output;
 }

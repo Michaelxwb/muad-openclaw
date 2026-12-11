@@ -63,11 +63,17 @@ COPY bin/inject-channels.mjs /opt/muad/inject-channels.mjs
 
 # 业务 Python 依赖（脚本类 skill 运行时）；基础镜像已含 python3-pip。
 # 变更 requirements.txt 只需重建 app 镜像，无需重建基础镜像。
-# Skill Python SDK（muad-skill-http）也在其中，按固定版本从 PyPI 安装。
 COPY requirements.txt /opt/muad/requirements.txt
 RUN pip3 install --no-cache-dir --break-system-packages --timeout 60 --retries 5 \
-    -i https://pypi.tuna.tsinghua.edu.cn/simple -r /opt/muad/requirements.txt \
-    && python3 -c "import muad_skill_http, muad_skill_http.compat; assert muad_skill_http.EXIT_REQUEST_LIMIT == 86"
+    -i https://pypi.tuna.tsinghua.edu.cn/simple -r /opt/muad/requirements.txt
+
+# Skill Python SDK 直接装仓库源码（不依赖 PyPI 发版），改 SDK 重建 app 镜像即生效。
+# --no-deps：requests 由上一层提供；--no-build-isolation：不新建环境下载 setuptools。
+COPY tools/muad-skill-sdk /opt/muad/skill-sdk
+RUN pip3 install --no-cache-dir --break-system-packages --no-deps --no-build-isolation \
+    /opt/muad/skill-sdk \
+    && python3 -c "import muad_skill_http, muad_skill_http.compat, muad_skill_http._rules; assert muad_skill_http.EXIT_REQUEST_LIMIT == 86" \
+    && rm -rf /opt/muad/skill-sdk/build /opt/muad/skill-sdk/*.egg-info
 
 # Skills keep using `import requests`; compat is activated per exec by the guard
 # (MUAD_REQUESTS_COMPAT=1 + MUAD_BUSINESS_HOSTS) and is a no-op otherwise.

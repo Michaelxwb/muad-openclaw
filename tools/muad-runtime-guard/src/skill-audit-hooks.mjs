@@ -25,6 +25,10 @@ export function createSkillAuditHooks({
     beforeDispatch: async (event, ctx) => auditDispatch(state, event, ctx),
     beforeAgentRun: async (event, ctx) => auditAgentRun(state, event, ctx),
     beforeToolCall: async (event, ctx) => auditToolCall(state, event, ctx),
+    // Called from resolve_exec_env, which runs before before_tool_call: the
+    // first exec of a turn that runs a Skill directly has no registered
+    // execution yet, so match and register it synchronously here.
+    matchExec: (event, ctx) => auditExecToolCall(state, event, ctx),
     agentEnd: async (event, ctx) => auditAgentEnd(state, event, ctx),
   };
 }
@@ -80,20 +84,24 @@ function activatePromptSkill(state, event, ctx) {
 function findPromptSkill(config, agentId, prompt) {
   const explicit = explicitSkillName(prompt);
   if (explicit) return findDispatchGrant(config, agentId, explicit);
-  const names = new Set();
+  const candidates = new Map();
   for (const grant of config?.skillAuditGrants ?? []) {
     if (grant.agentId !== agentId) continue;
     if (grant.dir !== true) {
-      if (containsPath(prompt, grant.rootPath)) names.add(grant.name);
+      if (containsPath(prompt, grant.rootPath)) candidates.set(grant.name, grant);
       continue;
     }
-    const candidates = skillNamesFromCommand(prompt, grant.rootPath);
-    for (const name of candidates) {
-      if (fs.existsSync(path.join(grant.rootPath, name, "SKILL.md"))) names.add(name);
+    for (const name of skillNamesFromCommand(prompt, grant.rootPath)) {
+      // Drafts have no manifest contract; the directory itself is the signal.
+      const exists = grant.draft === true
+        ? fs.existsSync(path.join(grant.rootPath, name))
+        : fs.existsSync(path.join(grant.rootPath, name, "SKILL.md"));
+      if (exists) candidates.set(reportedSkillName(grant, name), grant);
     }
   }
-  if (names.size !== 1) return null;
-  return findDispatchGrant(config, agentId, [...names][0]);
+  if (candidates.size !== 1) return null;
+  const [[skillName, grant]] = candidates;
+  return { grant, skillName };
 }
 
 function skillNamesFromCommand(command, rootPath) {
@@ -111,6 +119,15 @@ function skillNamesFromCommand(command, rootPath) {
   }
 }
 
+function auditExecToolCall(state, event, ctx) {
+  pruneExpired(state.reported, state.now());
+  if (isLongTaskSession(event, ctx)) return null;
+  const config = state.getConfig();
+  const match = auditExec(config, event, ctx);
+  if (!match || isLongTaskSkill(config, match.agentId, match.skillName)) return null;
+  return auditForeground(state, config, event, ctx, match.agentId, match);
+}
+
 function auditToolCall(state, event, ctx) {
   pruneExpired(state.reported, state.now());
   if (isLongTaskSession(event, ctx)) return;
@@ -124,14 +141,51 @@ function auditToolCall(state, event, ctx) {
 
 function auditForeground(state, config, event, ctx, agentId, match) {
   const runId = resolveRunId(event, ctx);
-  if (runId && alreadyReported(state.reported, runId, match.skillName)) return;
+  const sessionKey = textValue(event?.sessionKey) || textValue(ctx?.sessionKey);
+  if (runId && alreadyReported(state.reported, runId, match.skillName)) {
+    return { executionId: existingExecutionId(state, agentId, sessionKey, runId, match.skillName),
+      skillName: match.skillName, agentId };
+  }
+  // resolve_exec_env may have registered this turn's execution already (it has
+  // no runId there); the audit report then promotes that id instead of
+  // registering a second execution for the same turn.
+  const executionId = existingExecutionId(state, agentId, sessionKey, runId, match.skillName) || randomUUID();
   activateProgress(state.onSkillActivated, activationInput(config, event, ctx, agentId, match.skillName), state.diag);
-  reportOnce(state, match.grant, agentId, match.skillName, state.now(), state.diag, randomUUID(), {
+  reportOnce(state, match.grant, agentId, match.skillName, state.now(), state.diag, executionId, {
     agentId,
-    sessionKey: textValue(event?.sessionKey) || textValue(ctx?.sessionKey),
+    sessionKey,
     runId,
   });
   if (runId) rememberReported(state.reported, runId, match.skillName, state.now());
+  return { executionId, skillName: match.skillName, agentId };
+}
+
+function existingExecutionId(state, agentId, sessionKey, runId, skillName) {
+  const existing = state.executions?.resolve?.({ agentId, sessionKey, runId });
+  if (existing?.skillName === skillName) return existing.executionId;
+  // resolve_exec_env may have reported before the run existed; reuse that
+  // pending execution when the later audit report learns the runId.
+  const pending = pendingExecution(state, agentId, sessionKey);
+  return pending?.skillName === skillName ? pending.executionId : "";
+}
+
+function pendingExecution(state, agentId, sessionKey) {
+  const session = textValue(sessionKey);
+  if (!agentId || !session) return null;
+  const key = JSON.stringify([agentId, session]);
+  const pending = state.pendingExecutions.get(key);
+  if (!pending) return null;
+  if (Number.isFinite(pending.expiresAt) && pending.expiresAt <= state.now()) {
+    state.pendingExecutions.delete(key);
+    return null;
+  }
+  return pending;
+}
+
+function forgetPendingExecution(state, agentId, sessionKey) {
+  const session = textValue(sessionKey);
+  if (!agentId || !session) return;
+  state.pendingExecutions.delete(JSON.stringify([agentId, session]));
 }
 
 function auditBackground(state, event, ctx) {
@@ -205,6 +259,7 @@ function registerExecution(state, identity, request) {
   const agentId = textValue(identity.agentId) || request.agentId;
   const runId = textValue(identity.runId);
   if (runId) {
+    forgetPendingExecution(state, agentId, identity.sessionKey);
     // dispatch（无 runId）与 read-SKILL.md 可能各自上报一次审计；归属必须
     // 复用先登记的那条 execution，额外上报不能再登记同键第二个 execution，
     // 否则会制造自己制造的 mapping_conflict。不同 Skill 则保留冲突语义。
@@ -279,9 +334,10 @@ function auditRead(config, event, ctx) {
   const agentId = resolveAgentId(event, ctx);
   const grant = findGrantBySkillPath(config, agentId, target);
   if (!grant) return null;
-  const skillName = grant.dir === true
+  const derivedName = grant.dir === true
     ? skillNameFromDirGrant(grant, path.dirname(target))
     : grant.name;
+  const skillName = reportedSkillName(grant, derivedName);
   if (!skillName) return null;
   return { agentId, grant, skillName, candidate };
 }
@@ -304,13 +360,23 @@ function auditExec(config, event, ctx) {
       }
       continue;
     }
-    const skillName = skillNameFromCommand(command, grant.rootPath) ||
+    const derivedName = skillNameFromCommand(command, grant.rootPath) ||
       (cwd ? skillNameFromDirGrant(grant, cwd) : "");
-    if (skillName && fs.existsSync(path.join(grant.rootPath, skillName, "SKILL.md"))) {
-      return { agentId, grant, skillName };
-    }
+    if (!derivedName) continue;
+    // Draft directories are user-writable and have no manifest contract, but
+    // their runs still need an execution record so caps and rules apply.
+    if (grant.draft !== true &&
+      !fs.existsSync(path.join(grant.rootPath, derivedName, "SKILL.md"))) continue;
+    return { agentId, grant, skillName: reportedSkillName(grant, derivedName) };
   }
   return null;
+}
+
+// Draft executions are named apart from installed Skills so the Console never
+// merges a draft run into an installed Skill's statistics.
+function reportedSkillName(grant, derived) {
+  if (!derived) return "";
+  return grant?.draft === true ? `draft-${derived}`.slice(0, 64) : derived;
 }
 
 function execCommandText(event) {

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, InputNumber, Select, Space, Tag } from "@douyinfe/semi-ui";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
-import type { GlobalResourceConfig, ResourceConfig } from "../api";
+import type { BusinessRequestRule, GlobalResourceConfig, ResourceConfig } from "../api";
 import { errorMessage, ErrorDetail } from "../utils/error";
 import { FeedbackBanner, PageHeader, PageSection } from "../components/ConsolePage";
 import { PlatformSettings } from "../components/platforms/PlatformSettings";
@@ -20,9 +20,17 @@ const RESTART_OPTIONS = [
 ];
 
 const MAX_SKILL_REQUEST_LIMIT = 1_000_000;
+const MAX_BUSINESS_RULE_INTERVAL_MS = 60_000;
 
-interface ResourceFormState extends ResourceConfig {
+// Rules are edited as rows, so each row carries a client-only id for stable
+// React keys; the id is stripped from the request payload.
+interface FormRule extends BusinessRequestRule {
+  id: string;
+}
+
+interface ResourceFormState extends Omit<ResourceConfig, "businessRequestRules"> {
   skillRequestLimit: number;
+  businessRequestRules: FormRule[];
 }
 
 const EMPTY: ResourceFormState = {
@@ -33,7 +41,35 @@ const EMPTY: ResourceFormState = {
   maxBrowserConcurrency: 0,
   maxLongTaskConcurrency: 0,
   skillRequestLimit: 0,
+  businessRequestRules: [],
 };
+
+function newRuleId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  return uuid ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function newRule(): FormRule {
+  return { id: newRuleId(), match: "exact", path: "", limit: 0, intervalMs: 0 };
+}
+
+function businessRulesError(rules: FormRule[]): string | undefined {
+  for (const rule of rules) {
+    const path = rule.path.trim();
+    if (!path.startsWith("/") || /\s/u.test(path)) return "settings.businessRulePathInvalid";
+    if (!Number.isInteger(rule.limit) || rule.limit < 0 || rule.limit > MAX_SKILL_REQUEST_LIMIT) {
+      return "settings.businessRuleLimitRange";
+    }
+    if (
+      !Number.isInteger(rule.intervalMs) ||
+      rule.intervalMs < 0 ||
+      rule.intervalMs > MAX_BUSINESS_RULE_INTERVAL_MS
+    ) {
+      return "settings.businessRuleIntervalRange";
+    }
+  }
+  return undefined;
+}
 
 function skillRequestLimitError(value: number): string | undefined {
   if (!Number.isInteger(value)) return "settings.skillRequestLimitInteger";
@@ -141,6 +177,99 @@ function ResourceForm({ state }: { state: ResourceState }) {
           <span className={styles.fieldHint}>{t("settings.skillRequestLimitUnlimited")}</span>
         ) : null}
       </div>
+      <BusinessRulesEditor
+        rules={state.form.businessRequestRules}
+        error={state.ruleError}
+        onChange={(rules) =>
+          state.setForm((previous) => ({ ...previous, businessRequestRules: rules }))
+        }
+      />
+    </div>
+  );
+}
+
+function BusinessRulesEditor({
+  rules,
+  error,
+  onChange,
+}: {
+  rules: FormRule[];
+  error: string;
+  onChange: (rules: FormRule[]) => void;
+}) {
+  const { t } = useTranslation();
+  const matchOptions = useMemo(
+    () => [
+      { value: "exact", label: t("settings.businessRuleMatchExact") },
+      { value: "glob", label: t("settings.businessRuleMatchGlob") },
+    ],
+    [t],
+  );
+  const update = (id: string, patch: Partial<BusinessRequestRule>) =>
+    onChange(rules.map((rule) => (rule.id === id ? { ...rule, ...patch } : rule)));
+  return (
+    <div className={styles.rulesBlock}>
+      <div className={styles.rulesHeader}>
+        <div>
+          <div className={styles.rulesTitle}>{t("settings.businessRulesTitle")}</div>
+          <div className={styles.fieldHint}>{t("settings.businessRulesHint")}</div>
+        </div>
+        <Button size="small" onClick={() => onChange([...rules, newRule()])}>
+          {t("settings.businessRuleAdd")}
+        </Button>
+      </div>
+      {rules.map((rule) => (
+        <div key={rule.id} className={styles.ruleRow}>
+          <Select
+            aria-label={t("settings.businessRuleMatchAria")}
+            value={rule.match}
+            optionList={matchOptions}
+            onChange={(value) => update(rule.id, { match: value === "glob" ? "glob" : "exact" })}
+          />
+          <Input
+            aria-label={t("settings.businessRulePathAria")}
+            value={rule.path}
+            placeholder={t("settings.businessRulePathPlaceholder")}
+            onChange={(path) => update(rule.id, { path })}
+          />
+          <InputNumber
+            aria-label={t("settings.businessRuleLimitAria")}
+            value={rule.limit}
+            min={0}
+            max={MAX_SKILL_REQUEST_LIMIT}
+            onChange={(value: number | string) => update(rule.id, { limit: Number(value ?? 0) })}
+            style={{ width: "100%" }}
+          />
+          <InputNumber
+            aria-label={t("settings.businessRuleIntervalAria")}
+            value={rule.intervalMs / 1000}
+            min={0}
+            max={MAX_BUSINESS_RULE_INTERVAL_MS / 1000}
+            precision={0}
+            suffix={t("settings.businessRuleIntervalUnit")}
+            onChange={(value: number | string) =>
+              update(rule.id, { intervalMs: Math.round(Number(value ?? 0) * 1000) })
+            }
+            style={{ width: "100%" }}
+          />
+          <Button
+            size="small"
+            theme="borderless"
+            aria-label={t("settings.businessRuleDeleteAria")}
+            onClick={() => onChange(rules.filter((item) => item.id !== rule.id))}
+          >
+            {t("settings.businessRuleDelete")}
+          </Button>
+        </div>
+      ))}
+      {rules.length > 0 ? (
+        <div className={styles.fieldHint}>{t("settings.businessRuleColumnsHint")}</div>
+      ) : null}
+      {error ? (
+        <span role="alert" className={styles.fieldError}>
+          {error}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -167,6 +296,7 @@ function useGlobalResources() {
   const [config, setConfig] = useState<GlobalResourceConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [limitError, setLimitError] = useState("");
+  const [ruleError, setRuleError] = useState("");
   const [error, setError] = useState("");
   const [errorDetail, setErrorDetail] = useState<string | undefined>();
   const [message, setMessage] = useState("");
@@ -188,6 +318,10 @@ function useGlobalResources() {
         maxBrowserConcurrency: result.effective.maxBrowserConcurrency,
         maxLongTaskConcurrency: result.effective.maxLongTaskConcurrency,
         skillRequestLimit: result.skillRequestLimit ?? 0,
+        businessRequestRules: (result.businessRequestRules ?? []).map((rule) => ({
+          id: newRuleId(),
+          ...rule,
+        })),
       });
     } catch (caught) {
       if (!mountedRef.current || requestId !== requestRef.current) return;
@@ -206,12 +340,33 @@ function useGlobalResources() {
       return;
     }
     setLimitError("");
+    const invalidRule = businessRulesError(form.businessRequestRules);
+    if (invalidRule) {
+      setRuleError(t(invalidRule));
+      setMessage("");
+      return;
+    }
+    setRuleError("");
     setBusy(true);
     setError("");
     setErrorDetail(undefined);
     setMessage("");
     try {
-      const result = await api.setResources(form);
+      const result = await api.setResources({
+        memLimit: form.memLimit,
+        cpuLimit: form.cpuLimit,
+        restartPolicy: form.restartPolicy,
+        maxSkillConcurrency: form.maxSkillConcurrency,
+        maxBrowserConcurrency: form.maxBrowserConcurrency,
+        maxLongTaskConcurrency: form.maxLongTaskConcurrency,
+        skillRequestLimit: form.skillRequestLimit,
+        businessRequestRules: form.businessRequestRules.map((rule) => ({
+          match: rule.match,
+          path: rule.path.trim(),
+          limit: rule.limit,
+          intervalMs: rule.intervalMs,
+        })),
+      });
       if (!mountedRef.current) return;
       setMessage(t("settings.updatedDefaults", { count: result.affectedPodIds.length }));
       await load();
@@ -229,6 +384,7 @@ function useGlobalResources() {
     config,
     busy,
     limitError,
+    ruleError,
     clearLimitError: () => setLimitError(""),
     error,
     errorDetail,

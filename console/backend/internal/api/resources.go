@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -34,11 +35,22 @@ type podResourceRequest struct {
 	MaxLongTaskConcurrency *int `json:"maxLongTaskConcurrency"`
 }
 
-// globalResourceRequest adds the global-only Skill request cap; Pod-level
-// settings deliberately do not accept it.
+// businessRequestRule is one administrator-defined per-URL request rule.
+// Limit 0 inherits the global skillRequestLimit; IntervalMs 0 disables the
+// throttle. Path is matched against the normalized (query-free) request path.
+type businessRequestRule struct {
+	Match      string `json:"match"`
+	Path       string `json:"path"`
+	Limit      int    `json:"limit"`
+	IntervalMs int    `json:"intervalMs"`
+}
+
+// globalResourceRequest adds the global-only Skill request cap and per-URL
+// rules; Pod-level settings deliberately do not accept them.
 type globalResourceRequest struct {
 	podResourceRequest
-	SkillRequestLimit *int `json:"skillRequestLimit"`
+	SkillRequestLimit    *int                   `json:"skillRequestLimit"`
+	BusinessRequestRules *[]businessRequestRule `json:"businessRequestRules"`
 }
 
 type resourceValues struct {
@@ -141,6 +153,109 @@ func validatePodResourceRequest(request podResourceRequest) error {
 	return validateConcurrency(request)
 }
 
+func validateBusinessRequestRules(rules []businessRequestRule) error {
+	if len(rules) > driver.MaxBusinessRequestRules {
+		return newInputValidationError(
+			errcode.InvalidResourceLimits,
+			"businessRequestRules 最多 50 条",
+			"businessRequestRules accepts at most 50 rules",
+		)
+	}
+	seen := make(map[string]struct{}, len(rules))
+	for _, rule := range rules {
+		if rule.Match != "exact" && rule.Match != "glob" {
+			return newInputValidationError(
+				errcode.InvalidResourceLimits,
+				"match 只能是 exact 或 glob",
+				"match must be exact or glob",
+			)
+		}
+		path := strings.TrimSpace(rule.Path)
+		if !strings.HasPrefix(path, "/") || len(path) > 512 ||
+			strings.ContainsAny(path, " \t\r\n") || strings.Contains(path, "://") {
+			return newInputValidationError(
+				errcode.InvalidResourceLimits,
+				"path 必须是以 / 开头的路径，不含协议、主机或空白字符",
+				"path must start with / and contain no scheme, host, or whitespace",
+			)
+		}
+		key := rule.Match + "\x00" + path
+		if _, exists := seen[key]; exists {
+			return newInputValidationError(
+				errcode.InvalidResourceLimits,
+				"businessRequestRules 存在重复的 match+path",
+				"businessRequestRules contains a duplicate match+path",
+			)
+		}
+		seen[key] = struct{}{}
+		if rule.Limit < 0 || rule.Limit > driver.MaxSkillRequestLimit {
+			return newInputValidationError(
+				errcode.InvalidResourceLimits,
+				"limit 必须为 0-1000000 之间的整数（0 = 沿用全局上限）",
+				"limit must be an integer between 0 and 1000000 (0 = inherit the global cap)",
+			)
+		}
+		if rule.IntervalMs < 0 || rule.IntervalMs > driver.MaxBusinessRequestIntervalMs {
+			return newInputValidationError(
+				errcode.InvalidResourceLimits,
+				"intervalMs 必须为 0-60000 之间的整数（0 = 不限速）",
+				"intervalMs must be an integer between 0 and 60000 (0 = no throttle)",
+			)
+		}
+	}
+	return nil
+}
+
+// normalizeBusinessRequestRules stores the same trimmed path that validation
+// and the runtime reader check, so an accepted rule can never be rejected later.
+func normalizeBusinessRequestRules(rules []businessRequestRule) []businessRequestRule {
+	normalized := make([]businessRequestRule, len(rules))
+	for index, rule := range rules {
+		rule.Path = strings.TrimSpace(rule.Path)
+		normalized[index] = rule
+	}
+	return normalized
+}
+
+// loadBusinessRequestRules returns the stored rules plus their canonical JSON
+// so callers can detect no-op saves without depending on whitespace.
+func (s *Server) loadBusinessRequestRules() ([]businessRequestRule, string, error) {
+	global, err := s.store.GetResourceGlobal()
+	if errors.Is(err, repo.ErrNotFound) {
+		return []businessRequestRule{}, "[]", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	encoded := strings.TrimSpace(global.BusinessRequestRules)
+	if encoded == "" {
+		encoded = "[]"
+	}
+	var rules []businessRequestRule
+	if err := json.Unmarshal([]byte(encoded), &rules); err != nil {
+		return nil, "", err
+	}
+	if rules == nil {
+		rules = []businessRequestRule{}
+	}
+	canonical, err := encodeBusinessRequestRules(rules)
+	if err != nil {
+		return nil, "", err
+	}
+	return rules, canonical, nil
+}
+
+func encodeBusinessRequestRules(rules []businessRequestRule) (string, error) {
+	if rules == nil {
+		rules = []businessRequestRule{}
+	}
+	encoded, err := json.Marshal(rules)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
 func validateSkillRequestLimit(value *int) error {
 	if value == nil {
 		return nil
@@ -161,14 +276,19 @@ func (s *Server) handleGetResources(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, errcode.InternalReadResourceConfig)
 		return
 	}
+	rules, _, err := s.loadBusinessRequestRules()
+	if err != nil {
+		writeErr(w, r, errcode.InternalReadResourceConfig)
+		return
+	}
 	effective := driver.ResolveResourceSpec(driver.ResourceSpec{}, global, s.resourceFallback())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"configured": configured, "memLimit": effective.MemLimit,
 		"cpuLimit": effective.CPULimit, "restartPolicy": effective.RestartPolicy,
-		"skillRequestLimit": skillRequestLimit,
-		"globalOverrides":   toResourceValues(global),
-		"runtimeDefaults":   toResourceValues(s.resourceFallback()),
-		"effective":         toResourceValues(effective),
+		"skillRequestLimit": skillRequestLimit, "businessRequestRules": rules,
+		"globalOverrides": toResourceValues(global),
+		"runtimeDefaults": toResourceValues(s.resourceFallback()),
+		"effective":       toResourceValues(effective),
 	})
 }
 
@@ -192,6 +312,24 @@ func (s *Server) handleSetResources(w http.ResponseWriter, r *http.Request) {
 		writeInputValidationError(w, r, errcode.InvalidResourceLimits, err)
 		return
 	}
+	currentRules, currentRulesRaw, err := s.loadBusinessRequestRules()
+	if err != nil {
+		writeErr(w, r, errcode.InternalSaveResourceConfig)
+		return
+	}
+	nextRules := currentRules
+	if request.BusinessRequestRules != nil {
+		nextRules = normalizeBusinessRequestRules(*request.BusinessRequestRules)
+		if err := validateBusinessRequestRules(nextRules); err != nil {
+			writeInputValidationError(w, r, errcode.InvalidResourceLimits, err)
+			return
+		}
+	}
+	nextRulesRaw, err := encodeBusinessRequestRules(nextRules)
+	if err != nil {
+		writeErr(w, r, errcode.InternalSaveResourceConfig)
+		return
+	}
 	next := applyGlobalRequest(current, request.podResourceRequest)
 	nextSkillRequestLimit := currentSkillRequestLimit
 	if request.SkillRequestLimit != nil {
@@ -202,13 +340,14 @@ func (s *Server) handleSetResources(w http.ResponseWriter, r *http.Request) {
 		MaxSkillConcurrency: next.MaxSkillConcurrency, MaxBrowserConcurrency: next.MaxBrowserConcurrency,
 		MaxLongTaskConcurrency: next.MaxLongTaskConcurrency,
 		SkillRequestLimit:      nextSkillRequestLimit,
+		BusinessRequestRules:   nextRulesRaw,
 	},
 		current.MemLimit != next.MemLimit, current.CPULimit != next.CPULimit,
 		current.RestartPolicy != next.RestartPolicy,
 		current.MaxSkillConcurrency != next.MaxSkillConcurrency,
 		current.MaxBrowserConcurrency != next.MaxBrowserConcurrency,
 		current.MaxLongTaskConcurrency != next.MaxLongTaskConcurrency,
-		currentSkillRequestLimit != nextSkillRequestLimit,
+		currentSkillRequestLimit != nextSkillRequestLimit || currentRulesRaw != nextRulesRaw,
 	)
 	if err != nil {
 		writeErr(w, r, errcode.InternalSaveResourceConfig)

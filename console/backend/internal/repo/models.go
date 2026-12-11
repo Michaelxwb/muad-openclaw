@@ -226,6 +226,7 @@ type PlatformConfig struct {
 	Platform    string
 	DisplayName string
 	BaseURL     string
+	AuthPath    string
 	Enabled     bool
 	UpdatedAt   time.Time
 }
@@ -315,6 +316,8 @@ type SkillExecutionMetrics struct {
 	ErrorCount        int
 	DistinctHosts     int
 	MaxBurstPer10s    int
+	ThrottleWaits     int
+	ThrottleMs        int
 	TopInterfacesJSON string
 	DetailTruncated   bool
 	Aborted           bool
@@ -465,7 +468,9 @@ type ResourceConfig struct {
 	MaxBrowserConcurrency  int
 	MaxLongTaskConcurrency int
 	SkillRequestLimit      int
-	UpdatedAt              time.Time
+	// BusinessRequestRules is the raw JSON array of per-URL request rules.
+	BusinessRequestRules string
+	UpdatedAt            time.Time
 }
 
 // AuditEntry is one audit record with an already-redacted payload.

@@ -62,7 +62,7 @@ func TestCredentialResolver_ScopesActiveUserAndReturnsMinimalCredential(t *testi
 		`{"agentId":"charlie","skillName":"xdr-query","purpose":"session_get_state"}`,
 		http.StatusNotFound, 40606)
 
-	if err := env.store.UpdatePlatformConfig("xdr", "XDR", "", false); err != nil {
+	if err := env.store.UpdatePlatformConfig("xdr", "XDR", "", "", false); err != nil {
 		t.Fatalf("disable platform: %v", err)
 	}
 	assertResolveError(t, env, tokenA, resolveBody, http.StatusConflict, 40605)
@@ -216,6 +216,7 @@ type resolvedPlatformCredentialFixture struct {
 	Platform              string         `json:"platform"`
 	CredentialFingerprint string         `json:"credentialFingerprint"`
 	Credentials           map[string]any `json:"credentials"`
+	AuthPath              string         `json:"authPath"`
 }
 
 func configureResolverPlatform(t *testing.T, env *testEnv, humanUserID, apiKey string) {

@@ -259,6 +259,7 @@ function scopedCredential(
     platform: platform.platform,
     credentialFingerprint: platform.credentialFingerprint,
     credentials: platform.credentials,
+    ...(platform.authPath ? { authPath: platform.authPath } : {}),
   };
 }
 

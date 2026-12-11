@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS skill_execution_metrics (
 	error_count INTEGER NOT NULL DEFAULT 0 CHECK (error_count >= 0),
 	distinct_hosts INTEGER NOT NULL DEFAULT 0 CHECK (distinct_hosts >= 0),
 	max_burst_per_10s INTEGER NOT NULL DEFAULT 0 CHECK (max_burst_per_10s >= 0),
+	throttle_waits INTEGER NOT NULL DEFAULT 0 CHECK (throttle_waits >= 0),
+	throttle_ms INTEGER NOT NULL DEFAULT 0 CHECK (throttle_ms >= 0),
 	top_interfaces_json TEXT NOT NULL DEFAULT '[]',
 	detail_truncated INTEGER NOT NULL DEFAULT 0 CHECK (detail_truncated IN (0,1)),
 	aborted INTEGER NOT NULL DEFAULT 0 CHECK (aborted IN (0,1)),
@@ -47,6 +49,25 @@ CREATE TABLE IF NOT EXISTS notify_channels (
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );`
+
+// migrateSkillTraceThrottleColumns adds the per-URL throttle counters reported
+// by the SDK summary. Existing rows keep 0; re-running is a no-op.
+func (s *Store) migrateSkillTraceThrottleColumns() error {
+	for _, column := range []string{"throttle_waits", "throttle_ms"} {
+		exists, err := columnExists(s.db, "skill_execution_metrics", column)
+		if err != nil {
+			return fmt.Errorf("inspect skill_execution_metrics %s column: %w", column, err)
+		}
+		if exists {
+			continue
+		}
+		if _, err := s.db.Exec(`ALTER TABLE skill_execution_metrics ADD COLUMN ` + column +
+			` INTEGER NOT NULL DEFAULT 0 CHECK (` + column + ` >= 0)`); err != nil {
+			return fmt.Errorf("add skill_execution_metrics %s column: %w", column, err)
+		}
+	}
+	return nil
+}
 
 // migrateSkillTraceSchema creates skill_trace_events, skill_execution_metrics,
 // and notify_channels. It must run after migrateSkillExecutionRecords because
@@ -72,6 +93,24 @@ func (s *Store) migrateSkillTraceEventTraceID() error {
 	if _, err := s.db.Exec(`ALTER TABLE skill_trace_events
 		ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`); err != nil {
 		return fmt.Errorf("add skill_trace_events trace_id column: %w", err)
+	}
+	return nil
+}
+
+// migrateResourceGlobalBusinessRequestRules adds the per-URL rule list to the
+// singleton resource_global row. Existing deployments keep their data and pick
+// up the empty list; re-running is a no-op.
+func (s *Store) migrateResourceGlobalBusinessRequestRules() error {
+	exists, err := columnExists(s.db, "resource_global", "business_request_rules")
+	if err != nil {
+		return fmt.Errorf("inspect resource_global business_request_rules column: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE resource_global
+		ADD COLUMN business_request_rules TEXT NOT NULL DEFAULT '[]'`); err != nil {
+		return fmt.Errorf("add resource_global business_request_rules column: %w", err)
 	}
 	return nil
 }

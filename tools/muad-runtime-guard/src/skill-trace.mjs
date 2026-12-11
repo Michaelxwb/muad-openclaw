@@ -32,6 +32,7 @@ export function createSkillTraceHooks({
   spoolRoot = SKILL_TRACE_SPOOL_ROOT,
   queueLimit = DEFAULT_QUEUE_LIMIT,
   trustedSender = () => "",
+  matchExec = null,
   now = Date.now,
   log = () => {},
 } = {}) {
@@ -48,7 +49,27 @@ export function createSkillTraceHooks({
 
   function resolveExecEnv(event, ctx) {
     if (closed || !["exec", "bash"].includes(text(event?.toolName))) return undefined;
-    const resolved = resolveEntry(event, ctx);
+    let resolved = resolveEntry(event, ctx);
+    if (!resolved.entry && resolved.reason === "mapping_missing" && typeof matchExec === "function") {
+      // prepareBeforeToolCallParams runs before before_tool_call; register the
+      // direct Skill exec here so this first exec still gets its MUAD_* env.
+      try {
+        const attribution = matchExec(event, ctx);
+        // The audit report registers by runId only when it has one; register
+        // the same execution by session so this runId-less exec can resolve.
+        if (attribution?.executionId && executions && typeof executions.register === "function") {
+          executions.register({
+            executionId: attribution.executionId,
+            skillName: attribution.skillName,
+            agentId: attribution.agentId,
+            sessionKey: text(event?.sessionKey) || text(ctx?.sessionKey),
+          });
+        }
+      } catch {
+        diag("action=register outcome=guard_failed");
+      }
+      resolved = resolveEntry(event, ctx);
+    }
     if (!resolved.entry) {
       diag(`action=resolve outcome=${resolved.reason} agent=${text(ctx?.agentId) || "unknown"}`);
       return undefined;
@@ -73,6 +94,8 @@ export function createSkillTraceHooks({
       MUAD_TRACE_SPOOL: spoolPath,
       MUAD_SKILL_REQUEST_LIMIT: String(requestLimit(getConfig())),
     };
+    const rules = Array.isArray(getConfig()?.businessRequestRules) ? getConfig().businessRequestRules : [];
+    if (rules.length > 0) env.MUAD_URL_REQUEST_RULES = JSON.stringify(rules);
     const hosts = Array.isArray(getConfig()?.businessHosts) ? getConfig().businessHosts : [];
     if (hosts.length > 0) {
       env.MUAD_BUSINESS_HOSTS = hosts.join(",");
@@ -389,18 +412,31 @@ function abortMessage(job, config) {
   const metrics = job?.payload?.metrics ?? {};
   const abortInterface = text(metrics.abortInterface);
   const abortCount = Number.isInteger(metrics.abortCount) ? metrics.abortCount : null;
+  const abortReason = text(metrics.abortReason);
+  // Rule aborts encode "<reason> <rule path>" so the notice can name the rule
+  // without an extra metrics field.
+  const ruleAbort = abortReason.startsWith("request_rule_limit");
+  const rule = ruleAbort ? abortReason.slice("request_rule_limit".length).trim() : "";
   if (text(config?.locale) === "en") {
     const lines = [
-      `Skill "${skillName}" exceeded the request limit (${limit} per interface); this run was stopped.`,
+      ruleAbort
+        ? `Skill "${skillName}" hit a business interface request rule; this run was stopped.`
+        : `Skill "${skillName}" exceeded the request limit (${limit} per interface); this run was stopped.`,
     ];
     if (abortInterface) lines.push(`Interface: ${abortInterface}`);
-    lines.push(`Limit: ${limit} request(s) per interface`);
+    if (rule) lines.push(`Rule: ${rule}`);
+    if (!ruleAbort) lines.push(`Limit: ${limit} request(s) per interface`);
     if (abortCount !== null) lines.push(`Blocked at request #${abortCount}`);
     return lines.join("\n");
   }
-  const lines = [`⚠️ Skill「${skillName}」请求次数超过上限，本次执行已终止。`];
+  const lines = [
+    ruleAbort
+      ? `⚠️ Skill「${skillName}」命中业务接口请求规则，本次执行已终止。`
+      : `⚠️ Skill「${skillName}」请求次数超过上限，本次执行已终止。`,
+  ];
   if (abortInterface) lines.push(`接口：${abortInterface}`);
-  lines.push(`上限：单接口 ${limit} 次`);
+  if (rule) lines.push(`规则：${rule}`);
+  if (!ruleAbort) lines.push(`上限：单接口 ${limit} 次`);
   if (abortCount !== null) lines.push(`拦截：第 ${abortCount} 次请求`);
   return lines.join("\n");
 }

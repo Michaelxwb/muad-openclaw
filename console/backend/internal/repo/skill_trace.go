@@ -27,7 +27,8 @@ const skillTraceEventColumns = `event_id, execution_id, seq, occurred_at, kind,
 	status, duration_ms, summary, COALESCE(detail, ''), COALESCE(trace_id, '')`
 
 const skillExecutionMetricsColumns = `execution_id, request_count, error_count,
-	distinct_hosts, max_burst_per_10s, top_interfaces_json, detail_truncated,
+	distinct_hosts, max_burst_per_10s, throttle_waits, throttle_ms,
+	top_interfaces_json, detail_truncated,
 	aborted, COALESCE(abort_reason, ''), COALESCE(abort_interface, ''),
 	abort_count, updated_at`
 
@@ -201,14 +202,17 @@ func upsertSkillExecutionMetrics(
 	}
 	_, err = execer.ExecContext(ctx, `INSERT INTO skill_execution_metrics (
 		execution_id, request_count, error_count, distinct_hosts, max_burst_per_10s,
+		throttle_waits, throttle_ms,
 		top_interfaces_json, detail_truncated, aborted, abort_reason,
 		abort_interface, abort_count, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	 ON CONFLICT(execution_id) DO UPDATE SET
 	   request_count=excluded.request_count,
 	   error_count=excluded.error_count,
 	   distinct_hosts=excluded.distinct_hosts,
 	   max_burst_per_10s=excluded.max_burst_per_10s,
+	   throttle_waits=excluded.throttle_waits,
+	   throttle_ms=excluded.throttle_ms,
 	   top_interfaces_json=excluded.top_interfaces_json,
 	   detail_truncated=excluded.detail_truncated,
 	   aborted=max(skill_execution_metrics.aborted, excluded.aborted),
@@ -226,7 +230,8 @@ func upsertSkillExecutionMetrics(
 	     ELSE NULL END,
 	   updated_at=excluded.updated_at`,
 		prepared.ExecutionID, prepared.RequestCount, prepared.ErrorCount,
-		prepared.DistinctHosts, prepared.MaxBurstPer10s, prepared.TopInterfacesJSON,
+		prepared.DistinctHosts, prepared.MaxBurstPer10s,
+		prepared.ThrottleWaits, prepared.ThrottleMs, prepared.TopInterfacesJSON,
 		boolToInt(prepared.DetailTruncated), boolToInt(prepared.Aborted),
 		nullIfEmpty(prepared.AbortReason), nullIfEmpty(prepared.AbortInterface),
 		nullableInt(prepared.AbortCount), formatTime(prepared.UpdatedAt))
@@ -244,6 +249,7 @@ func prepareSkillExecutionMetrics(metrics SkillExecutionMetrics) (SkillExecution
 	}
 	if metrics.ExecutionID == "" || metrics.RequestCount < 0 || metrics.ErrorCount < 0 ||
 		metrics.DistinctHosts < 0 || metrics.MaxBurstPer10s < 0 ||
+		metrics.ThrottleWaits < 0 || metrics.ThrottleMs < 0 ||
 		(metrics.AbortCount != nil && *metrics.AbortCount < 0) ||
 		!json.Valid([]byte(metrics.TopInterfacesJSON)) {
 		return SkillExecutionMetrics{}, ErrInvalidSkillTrace
@@ -265,7 +271,8 @@ func (s *Store) GetSkillExecutionMetrics(
 	var abortCount sql.NullInt64
 	var updatedAt string
 	err := row.Scan(&metrics.ExecutionID, &metrics.RequestCount, &metrics.ErrorCount,
-		&metrics.DistinctHosts, &metrics.MaxBurstPer10s, &metrics.TopInterfacesJSON,
+		&metrics.DistinctHosts, &metrics.MaxBurstPer10s, &metrics.ThrottleWaits,
+		&metrics.ThrottleMs, &metrics.TopInterfacesJSON,
 		&detailTruncated, &aborted, &metrics.AbortReason, &metrics.AbortInterface,
 		&abortCount, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {

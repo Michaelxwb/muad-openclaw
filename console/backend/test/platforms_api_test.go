@@ -1,6 +1,7 @@
 package test
 
 import (
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 type platformAPIView struct {
 	Platform    string `json:"platform"`
 	DisplayName string `json:"displayName"`
+	AuthPath    string `json:"authPath"`
 	Enabled     bool   `json:"enabled"`
 }
 
@@ -142,4 +144,54 @@ func TestPlatformAPI_DeleteRemovesConfigAndReconcilesPods(t *testing.T) {
 	if err != nil || total != 1 || len(entries) != 1 {
 		t.Fatalf("platform delete audit = %+v/%d, %v", entries, total, err)
 	}
+}
+
+// The administrator edits the login entry once on the platform; every user
+// credential keeps its /gateway/... sessionEndpoint untouched.
+func TestPlatformAPI_AuthPathOverridesUserSessionEndpoint(t *testing.T) {
+	e := newTestEnv(t)
+	token := createPodWithToken(t, e, "pod-a")
+	alice := createTestHumanUser(t, e.store, "pod-a", "alice", repo.HumanUserStatusActive)
+	configureResolverPlatform(t, e, alice.HumanUserID, "xdr-secret-key")
+
+	const authPath = "/mss-auth-acl-service/v1/certification/login_agent"
+	rr := e.do(http.MethodPatch, "/api/v1/platforms/xdr", `{"authPath":"`+authPath+`"}`)
+	assertStatus(t, rr, http.StatusOK)
+	if view := decodeAPIData[platformAPIView](t, rr.Body.Bytes()); view.AuthPath != authPath {
+		t.Fatalf("authPath view = %q", view.AuthPath)
+	}
+	if resolved := resolveAuthPath(t, e, token); resolved != authPath {
+		t.Fatalf("resolver authPath = %q", resolved)
+	}
+
+	rr = e.do(http.MethodPatch, "/api/v1/platforms/xdr", `{"authPath":"mss-auth-acl-service/x"}`)
+	assertAPIError(t, rr, errcode.InvalidPlatformConfig, "authPath")
+
+	// A backslash makes new URL() resolve to another origin in the adapter, so
+	// the API must refuse it before it reaches the runtime.
+	rr = e.do(http.MethodPatch, "/api/v1/platforms/xdr", `{"authPath":"/mss-auth-acl-service\\evil.example/x"}`)
+	assertAPIError(t, rr, errcode.InvalidPlatformConfig, "authPath")
+
+	rr = e.do(http.MethodPatch, "/api/v1/platforms/xdr", `{"authPath":""}`)
+	assertStatus(t, rr, http.StatusOK)
+	if resolved := resolveAuthPath(t, e, token); resolved != "" {
+		t.Fatalf("cleared authPath should fall back to the credential, got %q", resolved)
+	}
+}
+
+func resolveAuthPath(t *testing.T, e *testEnv, token string) string {
+	t.Helper()
+	rr := doInternalResolve(e, token, resolveBody)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("resolve = %d: %s", rr.Code, rr.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			Platforms []resolvedPlatformCredentialFixture `json:"platforms"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil || len(payload.Data.Platforms) != 1 {
+		t.Fatalf("decode resolve response: %v; body=%s", err, rr.Body.String())
+	}
+	return payload.Data.Platforms[0].AuthPath
 }

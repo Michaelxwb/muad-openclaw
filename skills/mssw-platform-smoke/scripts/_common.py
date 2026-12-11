@@ -14,8 +14,9 @@ PLATFORM = "mssw"
 SKILL_NAME = "mssw-platform-smoke"
 PING_PATH = "/api/v1/ping"
 TARGETS_PATH = "/api/v1/targets"
+BUSINESS_ITEMS_PATH = "/gateway/mss-auth-acl-service/v1/business/items"
 # The probe is a smoke test, not an arbitrary interface scanner.
-ALLOWED_PATHS = (PING_PATH, TARGETS_PATH)
+ALLOWED_PATHS = (PING_PATH, TARGETS_PATH, BUSINESS_ITEMS_PATH)
 MAX_PROBE_COUNT = 50
 DEFAULT_PROBE_COUNT = 4
 EXIT_NOT_SKILL_EXECUTION = 4

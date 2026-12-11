@@ -118,3 +118,34 @@ test("schema rejects skillRequestLimit outside 0..1000000 or non-integer", () =>
     );
   }
 });
+
+function runtimeWithBusinessRequestRules(rules) {
+  const runtime = JSON.parse(fixtureText);
+  runtime.guard.businessRequestRules = rules;
+  return runtime;
+}
+
+test("schema accepts per-URL request rules and legacy DTOs without them", () => {
+  assert.equal(parseRuntimeConfig(fixtureText).guard.businessRequestRules, undefined);
+  const rules = [
+    { match: "exact", path: "/gateway/mss-auth-acl-service/v1/certification/login_agent", limit: 5 },
+    { match: "glob", path: "/gateway/mss-auth-acl-service/*", limit: 0, intervalMs: 6000 },
+  ];
+  assert.deepEqual(parseRuntimeConfig(runtimeWithBusinessRequestRules(rules)).guard.businessRequestRules, rules);
+});
+
+test("schema rejects malformed per-URL request rules", () => {
+  for (const rules of [
+    [{ match: "regex", path: "/a", limit: 1, intervalMs: 0 }],
+    [{ match: "exact", path: "a", limit: 1, intervalMs: 0 }],
+    [{ match: "exact", path: "/a", limit: 1, intervalMs: 60001 }],
+    [{ match: "exact", path: "/a", limit: 1000001, intervalMs: 0 }],
+    [{ match: "exact", path: "/a", limit: 1, intervalMs: 0, extra: true }],
+  ]) {
+    assert.throws(
+      () => parseRuntimeConfig(runtimeWithBusinessRequestRules(rules)),
+      /runtime\.guard\.businessRequestRules/,
+      JSON.stringify(rules),
+    );
+  }
+});

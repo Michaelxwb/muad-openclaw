@@ -336,6 +336,7 @@ export interface Platform {
   platform: string;
   displayName: string;
   baseUrl: string;
+  authPath: string;
   enabled: boolean;
   updatedAt: string;
 }
@@ -344,12 +345,14 @@ export interface CreatePlatformInput {
   platform: string;
   displayName: string;
   baseUrl?: string;
+  authPath?: string;
   enabled?: boolean;
 }
 
 export interface PatchPlatformInput {
   displayName?: string;
   baseUrl?: string;
+  authPath?: string;
   enabled?: boolean;
 }
 
@@ -603,6 +606,8 @@ export interface SkillExecutionMetrics {
   errorCount: number;
   distinctHosts: number;
   maxBurstPer10s: number;
+  throttleWaits: number;
+  throttleMs: number;
   topInterfaces: SkillTraceInterface[];
   detailTruncated: boolean;
   aborted: boolean;
@@ -653,6 +658,13 @@ export interface ResourceValues {
   maxLongTaskConcurrency: number;
 }
 
+export interface BusinessRequestRule {
+  match: "exact" | "glob";
+  path: string;
+  limit: number;
+  intervalMs: number;
+}
+
 export interface ResourceConfig {
   memLimit: string;
   cpuLimit: string;
@@ -661,6 +673,7 @@ export interface ResourceConfig {
   maxBrowserConcurrency?: number;
   maxLongTaskConcurrency?: number;
   skillRequestLimit?: number;
+  businessRequestRules?: BusinessRequestRule[];
 }
 
 export interface AgentGuidance {
@@ -697,6 +710,7 @@ export interface NotifyTestResult {
 
 export interface GlobalResourceConfig extends ResourceConfig {
   skillRequestLimit: number;
+  businessRequestRules: BusinessRequestRule[];
   configured: boolean;
   globalOverrides: ResourceValues;
   runtimeDefaults: ResourceValues;

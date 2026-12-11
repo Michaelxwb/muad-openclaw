@@ -22,6 +22,7 @@ const xdr: Platform = {
   platform: "xdr",
   displayName: "XDR",
   baseUrl: "",
+  authPath: "",
   enabled: true,
   updatedAt: "2026-07-11T00:00:00Z",
 };
@@ -30,6 +31,7 @@ const sdsp: Platform = {
   platform: "sdsp",
   displayName: "SDSP",
   baseUrl: "",
+  authPath: "",
   enabled: false,
   updatedAt: "2026-07-11T00:00:00Z",
 };
@@ -72,6 +74,29 @@ describe("PlatformSettings", () => {
         platform: "soar",
         displayName: "SOAR",
         baseUrl: "",
+        authPath: "",
+        enabled: true,
+      }),
+    );
+  });
+
+  it("sends the platform auth path so user credentials keep their endpoints", async () => {
+    render(<PlatformSettings />);
+    await screen.findByText("XDR");
+    fireEvent.click(screen.getByRole("button", { name: "增加平台" }));
+    fireEvent.change(screen.getByLabelText("业务平台"), { target: { value: "mssw" } });
+    fireEvent.change(screen.getByLabelText("平台显示名称"), { target: { value: "MSSW" } });
+    fireEvent.change(screen.getByLabelText("平台鉴权入口路径"), {
+      target: { value: "/mss-auth-acl-service/v1/certification/login_agent" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "confirm" }));
+
+    await waitFor(() =>
+      expect(apiMocks.createPlatform).toHaveBeenCalledWith({
+        platform: "mssw",
+        displayName: "MSSW",
+        baseUrl: "",
+        authPath: "/mss-auth-acl-service/v1/certification/login_agent",
         enabled: true,
       }),
     );
@@ -118,6 +143,7 @@ describe("PlatformSettings", () => {
       expect(apiMocks.patchPlatform).toHaveBeenCalledWith("xdr", {
         displayName: "XDR",
         baseUrl: "",
+        authPath: "",
         enabled: false,
       }),
     );

@@ -33,9 +33,18 @@ MAX_BODY_BYTES = 8192
 GATEWAY_PREFIX = "/gateway/"
 MSSW_LOGIN_PATH = "/gateway/mss-auth-acl-service/v1/certification/login_agent"
 MSSW_GET_TOKEN_PATH = "/v1/certification/get_token"
+# 直连入口（SIT/UAT）：ingress 按服务名路由并剥掉服务前缀后转发。
+MSSW_SERVICE_PREFIX = "/mss-auth-acl-service"
+MSSW_DIRECT_LOGIN_PATH = MSSW_SERVICE_PREFIX + "/v1/certification/login_agent"
+MSSW_DIRECT_GET_TOKEN_PATH = MSSW_SERVICE_PREFIX + "/v1/certification/get_token"
 MSSW_HEALTH_PATH = "/v1/rtt"
 MSSW_PING_PATH = "/api/v1/ping"
 MSSW_TARGETS_PATH = "/api/v1/targets"
+# Business interface family under the gateway prefix, for per-URL request
+# rule testing (exact match on the items path, glob on ``.../business/*``,
+# and ``{id}`` normalization on the detail path).
+MSSW_BUSINESS_ITEMS_PATH = "/gateway/mss-auth-acl-service/v1/business/items"
+MSSW_BUSINESS_ITEM_PREFIX = MSSW_BUSINESS_ITEMS_PATH + "/"
 MSSW_TRACE_HEADER = "Traceid"
 
 # Recognized logins for the legacy smoke_platform mode. Add a
@@ -102,7 +111,12 @@ class Handler(BaseHTTPRequestHandler):
         self._log_headers()
         path = urlparse(self.path).path
         if self.server.platform == "mssw":
-            self._mssw_login(path)
+            if path == MSSW_BUSINESS_ITEMS_PATH:
+                self._mssw_business_create()
+            elif path in (MSSW_LOGIN_PATH, MSSW_DIRECT_LOGIN_PATH):
+                self._mssw_login(path)
+            else:
+                self._send_json(404, {"error": "not_found"})
             return
         if path != "/login":
             self._send_json(404, {"error": "not_found"})
@@ -158,14 +172,15 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------ #
 
     def _mssw_login(self, path: str) -> None:
-        if path != MSSW_LOGIN_PATH:
-            self._send_json(404, {"error": "not_found"})
-            return
         body = self._read_body_text()
         if body is None:
             self._send_json(400, {"code": CODE_PARAMS_ERR, "msg": "unreadable body"})
             return
-        if not self._verify_signature("POST", path, urlparse(self.path).query, body):
+        # 直连入口由 ingress 剥掉服务前缀后验签；本地 fake 收到的是完整路径。
+        sign_path = strip_gateway_prefix(path)
+        if path.startswith(MSSW_SERVICE_PREFIX + "/"):
+            sign_path = path[len(MSSW_SERVICE_PREFIX):]
+        if not self._verify_signature("POST", sign_path, urlparse(self.path).query, body):
             self._send_json(401, {"code": CODE_AUTH_FAILED, "msg": "signature invalid"})
             return
         csrf = self.headers.get("x-csrftoken", "")
@@ -198,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/healthz":
             self._send_json(200, {"ok": True})
             return
-        if path == MSSW_GET_TOKEN_PATH:
+        if path in (MSSW_GET_TOKEN_PATH, MSSW_DIRECT_GET_TOKEN_PATH):
             csrf = secrets.token_urlsafe(16)
             self.server.csrf_tokens.add(csrf)
             self._send_json(200, {"code": CODE_SUCCESS}, [("Set-Cookie", self._csrf_cookie(csrf))])
@@ -229,7 +244,61 @@ class Handler(BaseHTTPRequestHandler):
                 payload["items"] = [{"id": index, "name": f"target-{index}"} for index in range(1, 4)]
             self._send_json(200, payload)
             return
+        if path == MSSW_BUSINESS_ITEMS_PATH or path.startswith(MSSW_BUSINESS_ITEM_PREFIX):
+            self._mssw_business_get(path)
+            return
         self._send_json(404, {"error": "not_found"})
+
+    def _require_mssw_business_session(self) -> tuple[str, str] | None:
+        identity = self._session_identity()
+        if identity is None:
+            self._send_json(401, {"code": CODE_AUTH_FAILED, "msg": "no session"})
+            return None
+        if self.server.csrf_enabled and not self._csrf_valid():
+            self._send_json(403, {"code": CODE_AUTH_FAILED, "msg": "csrf token invalid"})
+            return None
+        return identity
+
+    def _mssw_business_get(self, path: str) -> None:
+        identity = self._require_mssw_business_session()
+        if identity is None:
+            return
+        hit = self.server.request_counts.get(path, 0) + 1
+        self.server.request_counts[path] = hit
+        payload: dict[str, Any] = {
+            "code": CODE_SUCCESS,
+            "user": identity[1],
+            "traceId": self.headers.get(MSSW_TRACE_HEADER, ""),
+            "path": path,
+            "hit": hit,
+            "serverTimeMs": int(time.time() * 1000),
+        }
+        if path == MSSW_BUSINESS_ITEMS_PATH:
+            payload["items"] = [{"id": index, "name": f"item-{index}"} for index in range(1, 4)]
+        else:
+            payload["id"] = path[len(MSSW_BUSINESS_ITEM_PREFIX):]
+        self._send_json(200, payload)
+
+    def _mssw_business_create(self) -> None:
+        identity = self._require_mssw_business_session()
+        if identity is None:
+            return
+        payload = self._read_json_body()
+        if payload is None:
+            self._send_json(400, {"code": CODE_PARAMS_ERR, "msg": "invalid json body"})
+            return
+        path = MSSW_BUSINESS_ITEMS_PATH
+        hit = self.server.request_counts.get(path, 0) + 1
+        self.server.request_counts[path] = hit
+        self._send_json(200, {
+            "code": CODE_SUCCESS,
+            "user": identity[1],
+            "traceId": self.headers.get(MSSW_TRACE_HEADER, ""),
+            "path": path,
+            "hit": hit,
+            "serverTimeMs": int(time.time() * 1000),
+            "echo": payload,
+        })
 
     def _verify_signature(self, method: str, path: str, query: str, body: str) -> bool:
         auth = self._parse_authorization(self.headers.get("Authorization", ""))

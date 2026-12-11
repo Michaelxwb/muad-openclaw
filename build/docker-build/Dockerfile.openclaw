@@ -52,14 +52,20 @@ COPY bin/inject-channels.mjs /opt/muad/inject-channels.mjs
 # 走内网 pypi 镜像源（http，需 --trusted-host）。
 # --progress-bar off：禁用 rich 进度条，避免其在 docker build 容器（cgroup pids 限制）下
 # 启动刷新线程失败导致 `RuntimeError: can't start new thread`。千流 CI 多次复现。
-# Skill Python SDK（muad-skill-http）也在 requirements.txt 中，与根 Dockerfile 一致，
-# 按固定版本从镜像源安装，不再 COPY 仓库源码。
 COPY requirements.txt /opt/muad/requirements.txt
 RUN pip3 install --no-cache-dir --break-system-packages --timeout 60 --retries 5 \
     --progress-bar off \
     -i http://mirrors.sangfor.org/pypi/simple --trusted-host mirrors.sangfor.org \
-    -r /opt/muad/requirements.txt \
-    && python3 -c "import muad_skill_http, muad_skill_http.compat; assert muad_skill_http.EXIT_REQUEST_LIMIT == 86"
+    -r /opt/muad/requirements.txt
+
+# Skill Python SDK 直接装仓库源码（不依赖 PyPI 发版），与根 Dockerfile 一致；
+# 改动 SDK 重建 app 镜像即生效。
+# --no-deps：requests 由上一层提供；--no-build-isolation：不新建环境下载 setuptools。
+COPY tools/muad-skill-sdk /opt/muad/skill-sdk
+RUN pip3 install --no-cache-dir --break-system-packages --progress-bar off \
+    --no-deps --no-build-isolation /opt/muad/skill-sdk \
+    && python3 -c "import muad_skill_http, muad_skill_http.compat, muad_skill_http._rules; assert muad_skill_http.EXIT_REQUEST_LIMIT == 86" \
+    && rm -rf /opt/muad/skill-sdk/build /opt/muad/skill-sdk/*.egg-info
 
 # Skills 继续 `import requests`；compat 只在 guard 注入 MUAD_REQUESTS_COMPAT=1
 # 和 MUAD_BUSINESS_HOSTS 的 skill exec 中生效，其它 Python 进程不 patch。

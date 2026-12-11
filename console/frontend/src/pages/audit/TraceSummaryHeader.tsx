@@ -30,6 +30,11 @@ export function TraceSummaryHeader({ metrics, events }: Props) {
           )}
         </div>
       )}
+      {metrics?.aborted && metrics.abortReason && (
+        <Typography.Text type="danger" className={styles.traceAbortDetail}>
+          {t("audit.trace.abortReason", { reason: metrics.abortReason })}
+        </Typography.Text>
+      )}
       {metrics?.aborted && metrics.abortInterface && (
         <Typography.Text type="danger" className={styles.traceAbortDetail}>
           {t("audit.trace.abortedWith", {
@@ -48,6 +53,16 @@ export function TraceSummaryHeader({ metrics, events }: Props) {
         <Metric label={t("audit.trace.duration")}>
           <span data-testid="trace-duration">{formatDuration(duration)}</span>
         </Metric>
+        {metrics && metrics.throttleWaits > 0 ? (
+          <Metric label={t("audit.trace.throttled")}>
+            <span data-testid="trace-throttle">
+              {t("audit.trace.throttledValue", {
+                count: metrics.throttleWaits,
+                ms: metrics.throttleMs,
+              })}
+            </span>
+          </Metric>
+        ) : null}
       </div>
       <div className={styles.traceInterfaces}>
         <Typography.Text strong>{t("audit.trace.topInterfaces")}</Typography.Text>

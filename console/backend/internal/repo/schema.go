@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS platform_configs (
 	platform TEXT PRIMARY KEY,
 	display_name TEXT NOT NULL,
 	base_url TEXT NOT NULL DEFAULT '',
+	auth_path TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
 	updated_at TEXT NOT NULL
 );
@@ -212,6 +213,7 @@ CREATE TABLE IF NOT EXISTS resource_global (
 	max_browser_concurrency INTEGER NOT NULL DEFAULT 0 CHECK (max_browser_concurrency >= 0),
 	max_long_task_concurrency INTEGER NOT NULL DEFAULT 0 CHECK (max_long_task_concurrency >= 0),
 	skill_request_limit INTEGER NOT NULL DEFAULT 1000 CHECK (skill_request_limit >= 0),
+	business_request_rules TEXT NOT NULL DEFAULT '[]',
 	updated_at TEXT NOT NULL
 );
 
@@ -304,16 +306,25 @@ func (s *Store) migrate() error {
 	if err := s.migrateSkillTraceSchema(); err != nil {
 		return err
 	}
+	if err := s.migrateSkillTraceThrottleColumns(); err != nil {
+		return err
+	}
 	if err := s.migrateSkillTraceEventTraceID(); err != nil {
 		return err
 	}
 	if err := s.migrateResourceGlobalSkillRequestLimit(); err != nil {
 		return err
 	}
+	if err := s.migrateResourceGlobalBusinessRequestRules(); err != nil {
+		return err
+	}
 	if err := s.migrateLongTaskTasks(); err != nil {
 		return err
 	}
 	if err := s.migratePlatformBaseURL(); err != nil {
+		return err
+	}
+	if err := s.migratePlatformAuthPath(); err != nil {
 		return err
 	}
 	return nil
@@ -331,6 +342,22 @@ func (s *Store) migratePlatformBaseURL() error {
 	}
 	if _, err := s.db.Exec(`ALTER TABLE platform_configs ADD COLUMN base_url TEXT NOT NULL DEFAULT ''`); err != nil {
 		return fmt.Errorf("add platform_configs base_url column: %w", err)
+	}
+	return nil
+}
+
+// migratePlatformAuthPath adds the administrator-owned login endpoint path that
+// overrides each Human User credential's sessionEndpoint when set.
+func (s *Store) migratePlatformAuthPath() error {
+	exists, err := columnExists(s.db, "platform_configs", "auth_path")
+	if err != nil {
+		return fmt.Errorf("inspect platform_configs auth_path column: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE platform_configs ADD COLUMN auth_path TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add platform_configs auth_path column: %w", err)
 	}
 	return nil
 }

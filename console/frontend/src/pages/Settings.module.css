@@ -93,3 +93,37 @@
   height: 200px;
   overflow-y: auto;
 }
+
+.rulesBlock {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.rulesHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rulesTitle {
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ruleRow {
+  display: grid;
+  grid-template-columns: 140px minmax(240px, 1fr) 170px 170px 80px;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 800px) {
+  .ruleRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

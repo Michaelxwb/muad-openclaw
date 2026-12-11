@@ -64,8 +64,9 @@ func (s *Store) SetResourceGlobal(c ResourceConfig) error {
 	_, err := s.db.Exec(
 		`INSERT INTO resource_global (
 			id, mem_limit, cpu_limit, restart_policy, max_skill_concurrency,
-			max_browser_concurrency, max_long_task_concurrency, skill_request_limit, updated_at
-		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+			max_browser_concurrency, max_long_task_concurrency, skill_request_limit,
+			business_request_rules, updated_at
+		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   mem_limit=excluded.mem_limit, cpu_limit=excluded.cpu_limit,
 		   restart_policy=excluded.restart_policy,
@@ -73,9 +74,11 @@ func (s *Store) SetResourceGlobal(c ResourceConfig) error {
 		   max_browser_concurrency=excluded.max_browser_concurrency,
 		   max_long_task_concurrency=excluded.max_long_task_concurrency,
 		   skill_request_limit=excluded.skill_request_limit,
+		   business_request_rules=excluded.business_request_rules,
 		   updated_at=excluded.updated_at`,
 		c.MemLimit, c.CPULimit, c.RestartPolicy, c.MaxSkillConcurrency,
-		c.MaxBrowserConcurrency, c.MaxLongTaskConcurrency, c.SkillRequestLimit, now,
+		c.MaxBrowserConcurrency, c.MaxLongTaskConcurrency, c.SkillRequestLimit,
+		defaultRequestRulesJSON(c.BusinessRequestRules), now,
 	)
 	return err
 }
@@ -84,12 +87,12 @@ func (s *Store) SetResourceGlobal(c ResourceConfig) error {
 func (s *Store) GetResourceGlobal() (ResourceConfig, error) {
 	row := s.db.QueryRow(`SELECT mem_limit, cpu_limit, restart_policy,
 		max_skill_concurrency, max_browser_concurrency, max_long_task_concurrency,
-		skill_request_limit, updated_at FROM resource_global WHERE id = 1`)
+		skill_request_limit, business_request_rules, updated_at FROM resource_global WHERE id = 1`)
 	var c ResourceConfig
 	var ts string
 	switch err := row.Scan(&c.MemLimit, &c.CPULimit, &c.RestartPolicy,
 		&c.MaxSkillConcurrency, &c.MaxBrowserConcurrency, &c.MaxLongTaskConcurrency,
-		&c.SkillRequestLimit, &ts); err {
+		&c.SkillRequestLimit, &c.BusinessRequestRules, &ts); err {
 	case sql.ErrNoRows:
 		return ResourceConfig{}, ErrNotFound
 	case nil:
@@ -98,6 +101,15 @@ func (s *Store) GetResourceGlobal() (ResourceConfig, error) {
 	default:
 		return ResourceConfig{}, err
 	}
+}
+
+// defaultRequestRulesJSON keeps the stored column a valid JSON array even when
+// an older caller leaves the field empty.
+func defaultRequestRulesJSON(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return "[]"
+	}
+	return value
 }
 
 // SaveResourcesAndMarkPods atomically persists the global resource config and
@@ -124,8 +136,9 @@ func (s *Store) SaveResourcesAndMarkPods(
 	if _, err := tx.Exec(
 		`INSERT INTO resource_global (
 			id, mem_limit, cpu_limit, restart_policy, max_skill_concurrency,
-			max_browser_concurrency, max_long_task_concurrency, skill_request_limit, updated_at
-		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+			max_browser_concurrency, max_long_task_concurrency, skill_request_limit,
+			business_request_rules, updated_at
+		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   mem_limit=excluded.mem_limit, cpu_limit=excluded.cpu_limit,
 		   restart_policy=excluded.restart_policy,
@@ -133,9 +146,11 @@ func (s *Store) SaveResourcesAndMarkPods(
 		   max_browser_concurrency=excluded.max_browser_concurrency,
 		   max_long_task_concurrency=excluded.max_long_task_concurrency,
 		   skill_request_limit=excluded.skill_request_limit,
+		   business_request_rules=excluded.business_request_rules,
 		   updated_at=excluded.updated_at`,
 		c.MemLimit, c.CPULimit, c.RestartPolicy, c.MaxSkillConcurrency,
-		c.MaxBrowserConcurrency, c.MaxLongTaskConcurrency, c.SkillRequestLimit, now,
+		c.MaxBrowserConcurrency, c.MaxLongTaskConcurrency, c.SkillRequestLimit,
+		defaultRequestRulesJSON(c.BusinessRequestRules), now,
 	); err != nil {
 		return nil, fmt.Errorf("save resource config: %w", err)
 	}

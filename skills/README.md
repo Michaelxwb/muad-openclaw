@@ -28,11 +28,11 @@ Skill 激活按用户消息轮次隔离：
 
 ## 本地开发环境
 
-Skill 脚本依赖 `muad_skill_http`（公网 PyPI 包 `muad-skill-http`）。Pod 镜像通过 `requirements.txt` 按固定版本安装；它只在 Guard 注入 `MUAD_REQUESTS_COMPAT=1` + `MUAD_BUSINESS_HOSTS` 时对业务主机生效，本地不安装也能直接 `import requests` 跑脚本。需要在本地复现请求头/限额行为时，在独立 venv 里安装：
+Skill 脚本依赖 `muad_skill_http`。Pod 镜像直接从仓库源码 `tools/muad-skill-sdk` 安装；它只在 Guard 注入 `MUAD_REQUESTS_COMPAT=1` + `MUAD_BUSINESS_HOSTS` 时对业务主机生效，本地不安装也能直接 `import requests` 跑脚本。需要在本地复现请求头/限额行为时，在独立 venv 里安装：
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install "muad-skill-http==0.3.0"   # 版本与仓库 requirements.txt 保持一致
+.venv/bin/pip install -e tools/muad-skill-sdk   # 与 Pod 镜像同源
 ```
 
 IDE 的解释器指向该 venv 即可获得补全和断点调试。本地运行不需要安装 session-manager：用 `muad_skill_http.build_local_state("<平台名>", "Cookie: ...", base_url="https://...")` 从浏览器 Cookie 生成状态文件，写到固定路径 `~/.muad-local/session-state.json` 即可。多平台 Skill 用 `muad_skill_http.merge_local_states(...)` 把多个平台合并到同一个文件。该分支只在 `MUAD_SESSION_KEY` 不存在时生效（Pod 内 Guard 一定会注入该变量，因此仍走 session-manager）；真实平台请在 Pod 内执行。

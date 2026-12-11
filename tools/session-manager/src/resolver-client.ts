@@ -162,7 +162,11 @@ function parsePlatforms(value: unknown): ResolvedPlatformCredential[] {
     if (!isRecord(entry.credentials)) throw unavailable();
     if (seen.has(platform)) throw unavailable();
     seen.add(platform);
-    platforms.push({ platform, credentialFingerprint, credentials: entry.credentials });
+    const authPath = optionalPath(entry.authPath);
+    platforms.push({
+      platform, credentialFingerprint, credentials: entry.credentials,
+      ...(authPath ? { authPath } : {}),
+    });
   }
   return platforms;
 }
@@ -180,6 +184,12 @@ function resolverURL(baseURL: string): URL {
   url.search = "";
   url.hash = "";
   return url;
+}
+
+// Platform authPath is ingress-relative; anything else is ignored so a bad
+// console response degrades to the credential's own sessionEndpoint.
+function optionalPath(value: unknown): string {
+  return typeof value === "string" && value.startsWith("/") ? value.trim() : "";
 }
 
 function requiredString(value: unknown): string {

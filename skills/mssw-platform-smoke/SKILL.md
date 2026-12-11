@@ -42,7 +42,7 @@ python3 tools/fake-business-platform/server.py --platform mssw --port 18080
 
 ## 冒烟接口
 
-默认请求 `GET /api/v1/ping`，fake MSSW 与 MSSW 测试网关提供该接口。响应应包含 `user`、UUID 格式的 `traceId` 和 `path`，且 `path` 必须等于请求路径。`limit_probe.py --path` 仅允许 `/api/v1/ping` 或 `/api/v1/targets`。
+默认请求 `GET /api/v1/ping`，fake MSSW 与 MSSW 测试网关提供该接口。响应应包含 `user`、UUID 格式的 `traceId` 和 `path`，且 `path` 必须等于请求路径。`limit_probe.py --path` 仅允许 `/api/v1/ping`、`/api/v1/targets` 或 `/gateway/mss-auth-acl-service/v1/business/items`（后者用于验证接口维度请求规则）。
 
 ## 执行
 
@@ -90,7 +90,7 @@ python3 scripts/limit_probe.py --count 2
 {"status":"LIMIT_NOT_TRIGGERED","path":"/api/v1/ping","requested":4,"sent":4,"limit":0,"traceCount":4,"traceIdsUnique":true}
 ```
 
-`--path` 只允许 `/api/v1/ping` 或 `/api/v1/targets`。若已到预期限额但 compat 层没有终止，脚本会写 stderr 并 exit 1，stdout 仍然只有一条 JSON。
+`--path` 只允许 `/api/v1/ping`、`/api/v1/targets` 或 `/gateway/mss-auth-acl-service/v1/business/items`。若已到预期限额但 compat 层没有终止，脚本会写 stderr 并 exit 1，stdout 仍然只有一条 JSON。
 
 ## 退出码
 

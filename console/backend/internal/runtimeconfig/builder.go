@@ -2,6 +2,7 @@
 package runtimeconfig
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -56,13 +57,14 @@ type Builder struct {
 }
 
 type sourceData struct {
-	pod               repo.Pod
-	users             []repo.HumanUser
-	identities        []repo.UserIdentity
-	platforms         []repo.PlatformConfig
-	models            []repo.LLMModelConfig
-	guidance          repo.AgentGuidance
-	skillRequestLimit int
+	pod                  repo.Pod
+	users                []repo.HumanUser
+	identities           []repo.UserIdentity
+	platforms            []repo.PlatformConfig
+	models               []repo.LLMModelConfig
+	guidance             repo.AgentGuidance
+	skillRequestLimit    int
+	businessRequestRules []driver.RuntimeRequestRule
 }
 
 // GuidanceSource is implemented by Stores that expose admin-configured agent
@@ -134,6 +136,7 @@ func (builder *Builder) Build(podID string) (Result, error) {
 	config := builder.assemble(data.pod, users, routes, links, providers, models, platforms, channels, skills)
 	config.Guidance = runtimeGuidance(data.guidance)
 	config.Guard.SkillRequestLimit = data.skillRequestLimit
+	config.Guard.BusinessRequestRules = data.businessRequestRules
 	return finish(config)
 }
 
@@ -177,10 +180,14 @@ func (builder *Builder) load(podID string) (sourceData, error) {
 	if err != nil {
 		return sourceData{}, err
 	}
+	businessRequestRules, err := builder.loadBusinessRequestRules()
+	if err != nil {
+		return sourceData{}, err
+	}
 	return sourceData{
 		pod: pod, users: users, identities: identities,
 		platforms: platforms, models: models, guidance: guidance,
-		skillRequestLimit: skillRequestLimit,
+		skillRequestLimit: skillRequestLimit, businessRequestRules: businessRequestRules,
 	}, nil
 }
 
@@ -199,6 +206,31 @@ func (builder *Builder) loadSkillRequestLimit() (int, error) {
 		return 0, fmt.Errorf("load global resource config: %w", err)
 	}
 	return global.SkillRequestLimit, nil
+}
+
+// loadBusinessRequestRules reads the per-URL rules at build time so settings
+// changes take effect on the next apply without restarting the console.
+func (builder *Builder) loadBusinessRequestRules() ([]driver.RuntimeRequestRule, error) {
+	source, ok := builder.source.(ResourceLimitSource)
+	if !ok {
+		return nil, nil
+	}
+	global, err := source.GetResourceGlobal()
+	if errors.Is(err, repo.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load global resource config: %w", err)
+	}
+	raw := strings.TrimSpace(global.BusinessRequestRules)
+	if raw == "" {
+		return nil, nil
+	}
+	var rules []driver.RuntimeRequestRule
+	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
+		return nil, fmt.Errorf("parse business request rules: %w", err)
+	}
+	return rules, nil
 }
 
 func (builder *Builder) assemble(

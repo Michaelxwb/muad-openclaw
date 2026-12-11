@@ -30,7 +30,7 @@ func (s *Store) CreatePlatformConfigAndMarkPods(config PlatformConfig) ([]string
 }
 
 func (s *Store) UpdatePlatformConfigAndMarkPods(
-	platform, displayName, baseURL string, enabled bool,
+	platform, displayName, baseURL, authPath string, enabled bool,
 ) ([]string, error) {
 	if !validPlatform(platform) || strings.TrimSpace(displayName) == "" {
 		return nil, ErrInvalidPlatform
@@ -41,9 +41,9 @@ func (s *Store) UpdatePlatformConfigAndMarkPods(
 	}
 	defer func() { _ = tx.Rollback() }()
 	result, err := tx.Exec(`UPDATE platform_configs SET display_name = ?,
-		base_url = ?, enabled = ?, updated_at = ? WHERE platform = ?`,
-		strings.TrimSpace(displayName), strings.TrimSpace(baseURL), boolToInt(enabled),
-		formatTime(time.Now().UTC()), platform)
+		base_url = ?, auth_path = ?, enabled = ?, updated_at = ? WHERE platform = ?`,
+		strings.TrimSpace(displayName), strings.TrimSpace(baseURL), strings.TrimSpace(authPath),
+		boolToInt(enabled), formatTime(time.Now().UTC()), platform)
 	if err := affectedOrNotFound(result, err, "update platform config"); err != nil {
 		return nil, err
 	}

@@ -28,6 +28,9 @@ export type SessionMeta = {
   podId: string;
   platform: string;
   credentialFingerprint: string;
+  // Platform-level login path; "" when the credential supplies its own endpoint.
+  // Optional so bundles written before this field existed still match.
+  authPath?: string;
   expiresAt: string;
   source: "refresh";
   updatedAt: string;
@@ -56,6 +59,7 @@ type BundlePlatformSession = {
   podId: string;
   platform: string;
   credentialFingerprint: string;
+  authPath?: string;
   expiresAt: string;
   source: "refresh";
   updatedAt: string;
@@ -180,7 +184,8 @@ export class SessionStore {
     return meta.version === SESSION_MANAGER_VERSION && meta.humanUserId === credential.humanUserId &&
       meta.agentId === credential.agentId && meta.podId === credential.podId &&
       meta.platform === credential.platform &&
-      meta.credentialFingerprint === credential.credentialFingerprint;
+      meta.credentialFingerprint === credential.credentialFingerprint &&
+      (meta.authPath ?? "") === (credential.authPath ?? "");
   }
 
   async #readBundle(bundlePath: string): Promise<BundleFile | null> {
@@ -197,6 +202,7 @@ function makeMeta(credential: ScopedCredential, updatedAt: string, expiresAt: st
     podId: credential.podId,
     platform: credential.platform,
     credentialFingerprint: credential.credentialFingerprint,
+    authPath: credential.authPath ?? "",
     expiresAt,
     source: "refresh",
     updatedAt,
@@ -212,6 +218,7 @@ function makeSection(
     podId: credential.podId,
     platform: credential.platform,
     credentialFingerprint: credential.credentialFingerprint,
+    authPath: credential.authPath ?? "",
     expiresAt: state.expiresAt,
     source: "refresh",
     updatedAt,
@@ -228,6 +235,7 @@ function sectionMeta(platform: string, section: BundlePlatformSession): SessionM
     podId: section.podId,
     platform,
     credentialFingerprint: section.credentialFingerprint,
+    authPath: section.authPath ?? "",
     expiresAt: section.expiresAt,
     source: "refresh",
     updatedAt: section.updatedAt,

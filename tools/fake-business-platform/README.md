@@ -57,7 +57,25 @@ Endpoints:
 - `GET /v1/rtt` is the health endpoint used by adapter validation.
 - `GET /api/v1/ping` requires the session cookie and the `x-csrftoken` header;
   it echoes the `Traceid` request header.
+- `GET /api/v1/targets` is the same authenticated business call with a list body.
+- `GET /gateway/mss-auth-acl-service/v1/business/items` is a business interface
+  for per-URL request rules (exact match target); its response carries `hit`
+  (server-side count for that path) and `serverTimeMs`.
+- `GET /gateway/mss-auth-acl-service/v1/business/items/<id>` is the same call
+  with a volatile id segment; the SDK normalizes it to
+  `/gateway/mss-auth-acl-service/v1/business/items/{id}` before rule matching.
+- `POST /gateway/mss-auth-acl-service/v1/business/items` echoes the JSON body
+  (also under the gateway prefix, so the same rules apply to `POST`).
 - `GET /__stats` returns per-path request counts; `GET /__stats/reset` clears them.
+
+All `/gateway/.../business/*` calls need the session cookie and the
+`x-csrftoken` header, exactly like `/api/v1/ping`.
+
+Example: rule `{"match":"exact","path":"/gateway/mss-auth-acl-service/v1/business/items","limit":2}`
+blocks the third call to the items path, while
+`{"match":"glob","path":"/gateway/mss-auth-acl-service/*","limit":0,"intervalMs":1000}`
+throttles every gateway call (the SDK sleeps before sending). Use
+`GET /__stats` to confirm how many requests actually reached the server.
 
 Use it with the `mssw-platform-smoke` Skill or these tests:
 

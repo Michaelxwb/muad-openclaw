@@ -33,6 +33,7 @@ const resources = {
   cpuLimit: "2",
   restartPolicy: "unless-stopped",
   skillRequestLimit: 0,
+  businessRequestRules: [],
   globalOverrides: {
     memLimit: "4g",
     cpuLimit: "2",
@@ -113,9 +114,32 @@ describe("Settings", () => {
         maxBrowserConcurrency: 1,
         maxLongTaskConcurrency: 2,
         skillRequestLimit: 0,
+        businessRequestRules: [],
       }),
     );
     expect(await screen.findByText(/1 个 Pod 等待应用/)).toBeInTheDocument();
+  });
+
+  it("saves per-URL business request rules", async () => {
+    render(<Settings />);
+    await screen.findByLabelText("全局 Pod 内存上限");
+    fireEvent.click(screen.getByRole("button", { name: "添加规则" }));
+    fireEvent.change(screen.getByLabelText("规则路径"), {
+      target: { value: "/gateway/mss-auth-acl-service/*" },
+    });
+    fireEvent.change(screen.getByLabelText("单次执行上限"), { target: { value: "5" } });
+    fireEvent.change(screen.getByLabelText("调用间隔（秒）"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存资源默认值" }));
+
+    await waitFor(() =>
+      expect(apiMocks.setResources).toHaveBeenCalledWith(
+        expect.objectContaining({
+          businessRequestRules: [
+            { match: "exact", path: "/gateway/mss-auth-acl-service/*", limit: 5, intervalMs: 2000 },
+          ],
+        }),
+      ),
+    );
   });
 
   it("shows resource validation details returned by the backend", async () => {

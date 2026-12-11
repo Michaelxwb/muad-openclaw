@@ -106,9 +106,21 @@ session-manager 的登录逻辑以 `PlatformAdapter` 形式接入，按平台名
 }
 ```
 
-SIT 直连入口没有 `/gateway/` 前缀时，`sessionEndpoint` 填
-`/mss-auth-acl-service/v1/certification/login_agent`；签名路径同样会剥掉
-`/mss-auth-acl-service`，以对齐 ingress 转发后服务端的 `r.URL.Path`。
+SIT 直连入口没有 `/gateway/` 前缀时有两种写法，二选一：
+
+- **平台级配置（推荐）**：Console「业务平台」编辑弹窗的「鉴权入口（authPath）」填
+  `/mss-auth-acl-service/v1/certification/login_agent`。该值随内部 resolver 下发，
+  覆盖每个用户凭据里的 `sessionEndpoint`，管理员只改这一处，已有用户凭据不用动。
+  填了 authPath 后用户凭据可以不再写 `sessionEndpoint`。
+- **用户凭据级**：在凭据 JSON 的 `sessionEndpoint` 里直接填同一路径。
+
+两种写法签名路径都会剥掉 `/mss-auth-acl-service`，以对齐 ingress 转发后服务端的
+`r.URL.Path`；`csrfEnabled=true` 时的 `get_token` 按最终解析出的登录入口路径判断，
+直连入口同样拼同一服务前缀。
+
+authPath 必须留在凭据 `baseUrl` 的 origin 内：Console 保存时拒绝反斜杠等可被 URL
+解析改写主机形式的路径，适配器在发请求前也会校验 origin，不一致直接按配置错误失败
+（不会把签名和 AK 发到其他主机）。会话缓存按 authPath 区分，切换入口会重新登录。
 
 签名细节：
 
@@ -116,7 +128,7 @@ SIT 直连入口没有 `/gateway/` 前缀时，`sessionEndpoint` 填
 - 用 SK 做 HMAC-SHA256 签名，发送 `Authorization: algorithm=HMAC-SHA256,Access=...,SignedHeaders=content-type;sign-date,Signature=...,sign-date=<unix-seconds>` 头。
 - 实际 HTTP 请求使用完整 URL（保留 `/gateway/<service>/` 或 `/mss-auth-acl-service/` 前缀），但签名路径会剥离这些入口前缀以匹配服务端 `r.URL.Path`。
 - `sign-date` 是 **Unix 秒**，对齐 Go 参考实现 `time.Now().Unix()`。
-- `csrfEnabled=true` 时，先 GET `/v1/certification/get_token` 拿 `csrf_token` cookie，再以 `x-csrftoken` 头附在登录请求上。
+- `csrfEnabled=true` 时，先 GET `/v1/certification/get_token` 拿 `csrf_token` cookie，再以 `x-csrftoken` 头附在登录请求上；`get_token` 的入口跟随解析后的登录路径（网关入口用根路径，`/mss-auth-acl-service/...` 直连入口用同前缀路径），用户凭据自带直连 `sessionEndpoint` 时同样生效。
 - 登录响应通过 `Set-Cookie` 设置 `soc-token`（JWT）和 `login-source=agent`。
 - 配置 `healthEndpoint` 时，缓存复用前会 GET 校验；401/403 返回 `false` 触发重新登录。
 

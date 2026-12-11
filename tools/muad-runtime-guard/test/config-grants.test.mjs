@@ -122,3 +122,53 @@ function validConfig() {
     serviceTokenFile: "/run/secrets/muad/pod-service-token",
   };
 }
+
+test("parseGuardConfig accepts per-URL request rules and defaults them to empty", () => {
+  const configured = validConfig();
+  configured.businessRequestRules = [
+    { match: "exact", path: "/gateway/mss-auth-acl-service/v1/certification/login_agent", limit: 5 },
+    { match: "glob", path: "/gateway/mss-auth-acl-service/*", limit: 0, intervalMs: 6000 },
+  ];
+  const parsed = parseGuardConfig(configured);
+  assert.equal(parsed.valid, true);
+  assert.deepEqual(parsed.businessRequestRules, [
+    { match: "exact", path: "/gateway/mss-auth-acl-service/v1/certification/login_agent", limit: 5, intervalMs: 0 },
+    { match: "glob", path: "/gateway/mss-auth-acl-service/*", limit: 0, intervalMs: 6000 },
+  ]);
+  assert.deepEqual(parseGuardConfig(validConfig()).businessRequestRules, []);
+});
+
+test("parseGuardConfig fails closed for malformed per-URL request rules", () => {
+  for (const rules of [
+    [{ match: "regex", path: "/a", limit: 1, intervalMs: 0 }],
+    [{ match: "exact", path: "a", limit: 1, intervalMs: 0 }],
+    [{ match: "exact", path: "/a", limit: -1, intervalMs: 0 }],
+    [{ match: "exact", path: "/a", limit: 1, intervalMs: 60001 }],
+    "not-an-array",
+  ]) {
+    const config = validConfig();
+    config.businessRequestRules = rules;
+    assert.equal(parseGuardConfig(config).valid, false, JSON.stringify(rules));
+  }
+});
+
+test("parseGuardConfig keeps the draft marker on directory grants", () => {
+  const config = validConfig();
+  config.skillAuditGrants.push({
+    agentId: "alice", name: "draft-skill", rootPath: "/tmp/workspace-alice/skill-staging",
+    source: "private", dir: true, draft: true,
+  });
+  const parsed = parseGuardConfig(config);
+  assert.equal(parsed.valid, true);
+  assert.equal(
+    parsed.skillAuditGrants.find((grant) => grant.draft === true)?.rootPath,
+    "/tmp/workspace-alice/skill-staging",
+  );
+
+  const withoutDir = validConfig();
+  withoutDir.skillAuditGrants.push({
+    agentId: "alice", name: "draft-skill", rootPath: "/tmp/draft",
+    source: "private", draft: true,
+  });
+  assert.equal(parseGuardConfig(withoutDir).valid, false, "draft 必须是目录 grant");
+});

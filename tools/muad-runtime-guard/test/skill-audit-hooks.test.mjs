@@ -469,6 +469,43 @@ test("skill audit hooks clear the session attribution at agent_end", async () =>
   assert.notEqual(second.entry.executionId, first.entry.executionId);
 });
 
+test("skill audit hooks attribute draft executions under skill-staging", async (t) => {
+  const workspace = skillDir(t);
+  const stagingRoot = join(workspace, "skill-staging");
+  mkdirSync(join(stagingRoot, "my-draft"), { recursive: true });
+  writeFileSync(join(stagingRoot, "my-draft", "run.py"), "print(1)\n");
+  const client = recordingClient();
+  const executions = createSkillTraceExecutions();
+  const hooks = createSkillAuditHooks({
+    config: {
+      ...config,
+      skillAuditGrants: [
+        {
+          agentId: "alice", name: "draft-skill", rootPath: stagingRoot,
+          source: "private", dir: true, draft: true,
+        },
+      ],
+    },
+    client, executions, now: () => fixedNow,
+  });
+
+  await hooks.beforeToolCall({
+    runId: "run-draft-1",
+    toolName: "exec",
+    params: { command: `python3 ${join(stagingRoot, "my-draft", "scripts", "run.py")}` },
+  }, context("run-draft-1"));
+  await flush();
+
+  assert.equal(client.reports.length, 1);
+  assert.equal(client.reports[0].skillName, "draft-my-draft");
+  assert.equal(client.reports[0].skillScope, "private");
+  // Draft runs register a real execution so caps, rules, and trace attach.
+  const resolved = executions.resolveEntry({
+    agentId: "alice", sessionKey: context("run-draft-1").sessionKey, runId: "run-draft-1",
+  });
+  assert.equal(resolved.entry?.skillName, "draft-my-draft");
+});
+
 const fixedNow = new Date("2026-08-12T09:30:00.000Z");
 
 function recordingClient() {
